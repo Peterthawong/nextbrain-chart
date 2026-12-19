@@ -62,10 +62,9 @@ export function mountModeToggle(mode) {
 
   // Minimal feedback link, bottom-left, small and low-contrast so it never covers the charts.
   const a = document.createElement('a');
-  a.textContent = 'แจ้งปัญหา / อัปเดต';
-  a.href = 'https://line.me/R/ti/p/@369ttuik';
-  a.target = '_blank';
-  a.rel = 'noopener';
+  a.textContent = 'ส่งความคิดเห็น / แจ้งปัญหา';
+  a.href = 'mailto:contact@nextbrainth.com?subject=Feedback%20-%20NextBrain%20Chart';
+  a.title = 'contact@nextbrainth.com';
   a.style.cssText = 'position:fixed;left:8px;bottom:6px;z-index:60;font:11px system-ui,sans-serif;' +
     'color:#64748b;text-decoration:none;opacity:.8;padding:2px 4px;border-radius:4px;background:rgba(15,19,28,.6)';
   a.onmouseenter = () => { a.style.color = '#cbd5e1'; a.style.opacity = '1'; };
