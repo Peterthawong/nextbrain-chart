@@ -3,10 +3,12 @@
  * live toasts + Web Audio beep from WS /ws/alerts. Backend: /api/alerts, /ws/alerts.
  */
 import { msg, registerDrawingAction, registerIcon } from '@luxalgo/vela/plugin';
-import { createLocalAlerts, binancePrice } from './localAlerts.js';
+import { createLocalAlerts } from './localAlerts.js';
+import { priceFor, parseSymbol } from './marketData.js';
 import { isSupported, describeDrawing, drawingToAlert, fibRatios, drawingTag } from './drawingToAlert.js';
 
-const COND = { crosses_above: 'Crosses Above', crosses_below: 'Crosses Below', enters_zone: 'Enters Zone' };
+const COND = { crosses_above: 'ตัดขึ้นเหนือ', crosses_below: 'ตัดลงต่ำกว่า', enters_zone: 'เข้าโซน', close_above: 'แท่งปิดเหนือ', close_below: 'แท่งปิดต่ำกว่า' };
+const FORM_COND = ['crosses_above', 'crosses_below', 'enters_zone']; // close_* come from AI watch proposals (they need a timeframe)
 const css = `
 .al-btn{position:fixed;right:12px;bottom:80px;z-index:60;padding:4px 12px;font:12px system-ui,sans-serif;color:#cbd5e1;background:rgba(15,19,28,.9);border:1px solid #2a3142;border-radius:6px;cursor:pointer}
 .al-btn b{color:#eab308}
@@ -33,7 +35,7 @@ const BELL = '<path d="M8 2a4 4 0 0 0-4 4v2.5L2.5 11v1h11v-1L12 8.5V6a4 4 0 0 0-
 registerIcon('vela-mt5-bell-on', `<g fill="#eab308" stroke="#eab308">${BELL}</g>`);
 const SUPPORTED_ONLY = (d) => isSupported(d);
 registerDrawingAction({
-  id: 'vela-mt5.alert', icon: 'bell', label: msg('vela-mt5.alert', 'Create price alert'), order: 100,
+  id: 'vela-mt5.alert', icon: 'bell', label: msg('vela-mt5.alert', 'สร้างแจ้งเตือนราคา'), order: 100,
   surfaces: ['toolbar', 'menu'], when: (d) => SUPPORTED_ONLY(d) && !LINKED(d),
   run: (ctx, d) => panel?.openFor(ctx, d),
 });
@@ -89,12 +91,13 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
   const drawer = el('div', { className: 'al-drawer' });
   btn.onclick = () => { drawer.classList.toggle('open'); if (drawer.classList.contains('open')) actx?.resume?.(); load(); };
 
-  const activeSymbol = () => {
-    try { return ws.active.chart.market.symbol.replace(/^[^:]+:/, ''); } catch { return SYMBOLS[0]; }
+  const activeParsed = () => {
+    try { return parseSymbol(ws.active.chart.market.symbol, local ? 'binance' : 'mt5'); } catch { return { provider: local ? 'binance' : 'mt5', ticker: SYMBOLS[0] }; }
   };
+  const activeSymbol = () => activeParsed().ticker;
 
-  async function latestPrice(symbol) {
-    if (local) return binancePrice(symbol);
+  async function latestPrice(symbol, provider = activeParsed().provider) {
+    if (local) return priceFor(provider, symbol);
     try {
       const r = await api(`/api/history?${new URLSearchParams({ symbol, timeframe: '1', limit: 1 })}`);
       return r.at(-1)?.close ?? null;
@@ -105,44 +108,45 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
 
   function row(a) {
     const r = el('div', { className: 'al-row' + (a.status === 'disabled' ? ' off' : '') });
-    const info = el('div', {}, a.drawing_type ? el('span', { className: 'al-tag', textContent: drawingTag(a) }) : '', `${a.symbol} · ${COND[a.condition]} ${level(a)}`);
+    const info = el('div', {}, a.drawing_type ? el('span', { className: 'al-tag', textContent: drawingTag(a) }) : '', `${a.symbol} · ${COND[a.condition] ?? a.condition} ${level(a)}${a.timeframe ? ` (${a.timeframe})` : ''}`);
     if (a.note) info.append(el('small', { textContent: a.note }));
     if (a.triggered_at) info.append(el('small', { textContent: new Date(a.triggered_at).toLocaleString() }));
     const acts = el('div');
     const mk = (label, fn) => acts.append(el('button', { textContent: label, onclick: async () => { try { await fn(); } catch (e) { alert(e.message); } load(); } }), ' ');
     const patch = (b) => api(`/api/alerts/${a.id}`, { method: 'PATCH', body: JSON.stringify(b) });
-    if (a.status === 'triggered') mk('Reset', () => patch({ status: 'active' }));
-    else mk(a.status === 'active' ? 'Disable' : 'Enable', () => patch({ status: a.status === 'active' ? 'disabled' : 'active' }));
-    mk('Delete', () => api(`/api/alerts/${a.id}`, { method: 'DELETE' }));
+    if (a.status === 'triggered') mk('เริ่มใหม่', () => patch({ status: 'active' }));
+    else mk(a.status === 'active' ? 'ปิด' : 'เปิด', () => patch({ status: a.status === 'active' ? 'disabled' : 'active' }));
+    mk('ลบ', () => api(`/api/alerts/${a.id}`, { method: 'DELETE' }));
     r.append(info, acts);
     return r;
   }
 
   function render() {
     const act = alerts.filter((a) => a.status !== 'triggered');
-    btn.replaceChildren('Alerts ', el('b', { textContent: String(act.filter((a) => a.status === 'active').length) }));
+    btn.replaceChildren('แจ้งเตือน ', el('b', { textContent: String(act.filter((a) => a.status === 'active').length) }));
     if (!drawer.classList.contains('open')) return;
     const keep = drawer.querySelector('form');
     const form = keep ?? buildForm();
-    const mute = el('label', {}, el('input', { type: 'checkbox', checked: muted, onchange: (e) => { muted = e.target.checked; localStorage.setItem('alerts.muted', muted ? '1' : '0'); } }), ' Mute sound ',
-      el('button', { textContent: 'Test', onclick: () => { const m = muted; muted = false; beep(); muted = m; } }));
-    const hint = local ? el('small', { style: 'display:block;color:#64748b;margin-top:4px', textContent: 'Browser alerts: checked every 2 s while this page is open. No Telegram in Binance mode.' }) : '';
+    const mute = el('label', {}, el('input', { type: 'checkbox', checked: muted, onchange: (e) => { muted = e.target.checked; localStorage.setItem('alerts.muted', muted ? '1' : '0'); } }), ' ปิดเสียง ',
+      el('button', { textContent: 'ทดสอบ', onclick: () => { const m = muted; muted = false; beep(); muted = m; } }));
+    const hint = local ? el('small', { style: 'display:block;color:#64748b;margin-top:4px', textContent: 'แจ้งเตือนทำงานขณะเปิดหน้านี้ไว้เท่านั้น (เช็กทุก 2 วินาที) — โหมดฟรีไม่มี Telegram' }) : '';
     drawer.replaceChildren(form, mute, hint,
-      el('h4', { textContent: `Active (${act.length})` }), ...act.map(row),
-      el('h4', { textContent: `Triggered (${alerts.length - act.length})` }), ...alerts.filter((a) => a.status === 'triggered').map(row));
+      el('h4', { textContent: `กำลังเฝ้า (${act.length})` }), ...act.map(row),
+      el('h4', { textContent: `เตือนแล้ว (${alerts.length - act.length})` }), ...alerts.filter((a) => a.status === 'triggered').map(row));
   }
 
   function buildForm() {
     const sym = el('select', {}, ...SYMBOLS.map((s) => el('option', { value: s, textContent: s })));
-    sym.value = activeSymbol();
-    const cond = el('select', {}, ...Object.entries(COND).map(([v, t]) => el('option', { value: v, textContent: t })));
-    const price = el('input', { type: 'number', step: 'any', placeholder: 'Price' });
-    const lo = el('input', { type: 'number', step: 'any', placeholder: 'Zone low' });
-    const hi = el('input', { type: 'number', step: 'any', placeholder: 'Zone high' });
-    const note = el('input', { type: 'text', placeholder: 'Note (e.g. NY OR low)', className: 'full' });
+    const setSym = (v) => { if (![...sym.options].some((o) => o.value === v)) sym.append(el('option', { value: v, textContent: v })); sym.value = v; };
+    setSym(activeSymbol());
+    const cond = el('select', {}, ...FORM_COND.map((v) => el('option', { value: v, textContent: COND[v] })));
+    const price = el('input', { type: 'number', step: 'any', placeholder: 'ราคา' });
+    const lo = el('input', { type: 'number', step: 'any', placeholder: 'โซนล่าง' });
+    const hi = el('input', { type: 'number', step: 'any', placeholder: 'โซนบน' });
+    const note = el('input', { type: 'text', placeholder: 'โน้ต (เช่น แนวรับสำคัญ)', className: 'full' });
     const sync = () => { const z = cond.value === 'enters_zone'; price.style.display = z ? 'none' : ''; lo.style.display = hi.style.display = z ? '' : 'none'; };
     cond.onchange = sync;
-    const add = el('button', { type: 'submit', textContent: 'Add alert', className: 'full' });
+    const add = el('button', { type: 'submit', textContent: 'เพิ่มแจ้งเตือน', className: 'full' });
     let drawing = null; // { id, type } of the picked drawing, sent with the alert
     const fibSel = el('select', { className: 'full', style: 'display:none' });
     let picked = null, lastPrice = null;
@@ -151,7 +155,7 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
     fibSel.onchange = fillFromFib;
     // Fill the form from a drawing (picker list or the toolbar bell). `symbol` overrides the symbol dropdown.
     const useDrawing = (d, symbol) => {
-      if (symbol) sym.value = symbol;
+      if (symbol) setSym(symbol);
       picked = d;
       const isFib = d.type === 'fibretracement';
       fibSel.style.display = isFib ? '' : 'none';
@@ -163,13 +167,13 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
       }
       sync(); if (isFib) note.value = d.text?.value ?? '';
     };
-    const fromDrawing = el('button', { type: 'button', textContent: 'Alert from Drawing', className: 'full', onclick: async () => {
+    const fromDrawing = el('button', { type: 'button', textContent: 'สร้างจากเส้น/กล่องที่วาด', className: 'full', onclick: async () => {
       if (pick.style.display === '') { pick.style.display = 'none'; return; }
       let chart, list;
       try { chart = ws.active.chart; list = chart.drawings.all().filter(isSupported); } catch { list = []; }
-      sym.value = activeSymbol();
+      setSym(activeSymbol());
       lastPrice = await latestPrice(sym.value);
-      pick.replaceChildren(...(list.length ? list.map((d) => el('div', { textContent: describeDrawing(d), onclick: () => { pick.style.display = 'none'; useDrawing(d); } })) : [el('div', { textContent: 'No line / ray / box / fib on the active chart' })]));
+      pick.replaceChildren(...(list.length ? list.map((d) => el('div', { textContent: describeDrawing(d), onclick: () => { pick.style.display = 'none'; useDrawing(d); } })) : [el('div', { textContent: 'ไม่มีเส้น / กล่อง / Fib บนกราฟที่เลือก' })]));
       pick.style.display = '';
     } });
     const f = el('form', {}, sym, cond, price, lo, hi, fromDrawing, pick, fibSel, note, add);
@@ -178,7 +182,7 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
     f.onsubmit = async (e) => {
       e.preventDefault();
       const z = cond.value === 'enters_zone';
-      const body = { symbol: sym.value, condition: cond.value, note: note.value, ...(z ? { zone_low: +lo.value, zone_high: +hi.value } : { price: +price.value }), ...(drawing ?? {}) };
+      const body = { symbol: sym.value, ...(local ? { provider: activeParsed().provider } : {}), condition: cond.value, note: note.value, ...(z ? { zone_low: +lo.value, zone_high: +hi.value } : { price: +price.value }), ...(drawing ?? {}) };
       try { await api('/api/alerts', { method: 'POST', body: JSON.stringify(body) }); price.value = lo.value = hi.value = note.value = ''; drawing = null; fibSel.style.display = 'none'; load(); }
       catch (err) { alert(err.message); }
     };
@@ -205,13 +209,14 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
   panel = {
     linked: (id) => alerts.some((a) => a.drawing_id === id),
     async openFor(ctx, d) {
-      const symbol = (ctx?.chart ?? ws.active.chart).market.symbol.replace(/^[^:]+:/, '');
+      const parsed = parseSymbol((ctx?.chart ?? ws.active.chart).market.symbol, local ? 'binance' : 'mt5');
+      const symbol = parsed.ticker;
       drawer.classList.add('open');
       actx?.resume?.();
       await load();
       if (!drawer.querySelector('form')) render(); // backend down: still show the form
       const form = drawer.querySelector('form');
-      form.setLast(await latestPrice(symbol));
+      form.setLast(await latestPrice(symbol, parsed.provider));
       form.useDrawing(d, symbol);
       form.scrollIntoView?.({ block: 'nearest' });
     },
@@ -219,9 +224,16 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
   document.body.append(btn, drawer, toasts);
   if (local) {
     localEngine = createLocalAlerts({ onTrigger: (a, message) => { toast(a, message); beep(); load(); } });
-    btn.title = 'Browser alerts: checked while this page is open (no backend / Telegram in Binance mode)';
+    btn.title = 'แจ้งเตือนในเบราว์เซอร์: ทำงานขณะเปิดหน้านี้ไว้ (ไม่มี backend / Telegram)';
   }
   load(); if (!local) connect();
   const poll = setInterval(load, 15_000);
-  return { reload: load, destroy() { clearInterval(poll); clearTimeout(retry); if (sock) { sock.onclose = null; sock.close(); } localEngine?.destroy(); panel = null; btn.remove(); drawer.remove(); toasts.remove(); } };
+  /** Create an alert programmatically (AI watch card). Backend mode only understands the three classic conditions. */
+  async function create(body) {
+    const b = local ? body : (({ provider, timeframe, ...rest }) => rest)(body);
+    const made = await api('/api/alerts', { method: 'POST', body: JSON.stringify(b) });
+    await load();
+    return made;
+  }
+  return { reload: load, create, destroy() { clearInterval(poll); clearTimeout(retry); if (sock) { sock.onclose = null; sock.close(); } localEngine?.destroy(); panel = null; btn.remove(); drawer.remove(); toasts.remove(); } };
 }

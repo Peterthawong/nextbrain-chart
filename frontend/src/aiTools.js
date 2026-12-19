@@ -1,0 +1,125 @@
+/**
+ * AI Chart Tools (V.2 step 1): the small, typed surface an LLM will call to read the chart and mark it up.
+ * No LLM is wired in yet and nothing here talks to a server of ours — everything runs in the browser.
+ *
+ *   getCandles      read OHLCV for any symbol the app supports
+ *   addZone         draw a box / horizontal line, tagged into the 'ai-quant' group
+ *   listAiDrawings  read back only the AI's own drawings (for a self-check loop)
+ *   clearAiDrawings remove AI drawings only — the user's own drawings are never touched
+ *   proposeWatch    PROPOSE an alert (human-in-the-loop): shows a card, the user presses "Start watching"
+ */
+import { fetchCandles, parseSymbol } from './marketData.js';
+import { getMode } from './sourceMode.js';
+
+export const AI_GROUP_ID = 'ai-quant';
+export const AI_GROUP_NAME = 'AI Quant';
+export const WATCH_EVENT = 'nbc:propose-watch';
+
+let ws = null;
+/** Call once with the VelaWorkspace. */
+export function initAiTools(workspace) { ws = workspace; }
+
+function chartOf(cell) {
+  if (!ws) throw new Error('aiTools: call initAiTools(ws) first');
+  return (cell ? ws.cell(cell) : ws.active).chart;
+}
+const defaultProvider = () => (getMode() === 'mt5' ? 'mt5' : 'binance');
+const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
+
+/** OHLCV candles -> `[{ time, open, high, low, close, volume }]` (ascending). Defaults to the active chart. */
+export async function getCandles({ symbol, timeframe, startTime, endTime, limit = 100, cell } = {}) {
+  const chart = chartOf(cell);
+  const { provider, ticker } = parseSymbol(symbol ?? chart.market.symbol, defaultProvider());
+  return fetchCandles({ provider, ticker, timeframe: timeframe ?? chart.market.timeframe, startTime, endTime, limit });
+}
+
+function groupIds(chart) {
+  return new Set(chart.drawings.groups().find((g) => g.id === AI_GROUP_ID)?.ids ?? []);
+}
+
+/**
+ * Draw a zone. `type: 'box'` needs two anchors `{ time, price }`; `'hline'` needs one `{ price }` (time optional).
+ * `showOn` = timeframe bands (`['15']`, `['60','240']`) the drawing is limited to. Returns the serialized drawing.
+ * Groups passed to `drawings.add()` are ignored by Vela, so the drawing is put into the 'ai-quant' group with
+ * `drawings.setGroups()` right after it exists (other groups are kept as they are).
+ */
+export function addZone({ type = 'box', label, anchors, style, showOn, cell } = {}) {
+  const chart = chartOf(cell);
+  if (type !== 'box' && type !== 'hline') throw new Error(`addZone: type must be 'box' or 'hline', got '${type}'`);
+  const need = type === 'box' ? 2 : 1;
+  if (!Array.isArray(anchors) || anchors.length < need || !anchors.slice(0, need).every((a) => isNum(a?.price))) {
+    throw new Error(`addZone: '${type}' needs ${need} anchor(s) with a numeric price${type === 'box' ? ' and time' : ''}`);
+  }
+  const lastTime = chart.getVisibleRange()?.to ?? Date.now();
+  const pts = anchors.slice(0, need).map((a) => ({ time: isNum(a.time) ? a.time : lastTime, price: a.price }));
+  if (type === 'box' && !anchors.slice(0, 2).every((a) => isNum(a.time))) throw new Error("addZone: 'box' anchors need a numeric time");
+  const d = chart.drawings.add(type, {
+    paneId: 'price', anchors: pts,
+    ...(style ? { style } : {}), ...(label ? { text: { value: String(label) } } : {}), ...(showOn ? { showOn } : {}),
+  });
+  if (!d) throw new Error('addZone: the renderer could not create the drawing');
+  const groups = chart.drawings.groups();
+  const ai = groups.find((g) => g.id === AI_GROUP_ID);
+  const others = groups.filter((g) => g.id !== AI_GROUP_ID);
+  chart.drawings.setGroups([...others, { id: AI_GROUP_ID, name: AI_GROUP_NAME, ids: [...(ai?.ids ?? []), d.id] }]);
+  return chart.drawings.all().find((x) => x.id === d.id) ?? d;
+}
+
+/** The AI's drawings on a chart: `[{ id, type, label, anchors, prices, showOn }]`. */
+export function listAiDrawings({ cell } = {}) {
+  const chart = chartOf(cell);
+  const ids = groupIds(chart);
+  return chart.drawings.all().filter((d) => ids.has(d.id)).map((d) => {
+    const ps = (d.anchors ?? []).map((a) => a.price);
+    return {
+      id: d.id, type: d.type, label: d.text?.value ?? '', anchors: d.anchors, showOn: d.showOn ?? null,
+      prices: ps.length > 1 ? { low: Math.min(...ps), high: Math.max(...ps) } : { price: ps[0] },
+    };
+  });
+}
+
+/** Remove the given AI drawing ids (or every AI drawing when omitted). Ids outside the AI group are ignored. */
+export function clearAiDrawings(ids, { cell } = {}) {
+  const chart = chartOf(cell);
+  const mine = groupIds(chart);
+  const target = (ids == null ? [...mine] : [].concat(ids)).filter((id) => mine.has(id));
+  if (target.length) chart.drawings.removeMany(target);
+  return { removed: target, skipped: ids == null ? [] : [].concat(ids).filter((id) => !mine.has(id)) };
+}
+
+const CONDITIONS = ['crosses_above', 'crosses_below', 'enters_zone', 'price_zone', 'close_above', 'close_below'];
+
+/**
+ * Propose (never start) a watch. `price` is a number, or `[low, high]` / `{ low, high }` for a zone condition.
+ * Returns the proposal and announces it to the card (watchProposalCard.js) via a window event.
+ */
+export function proposeWatch({ symbol, timeframe, condition, price, label = '', note = '', cell } = {}) {
+  if (!CONDITIONS.includes(condition)) throw new Error(`proposeWatch: condition must be one of ${CONDITIONS.join(', ')}`);
+  const chart = chartOf(cell);
+  const { provider, ticker } = parseSymbol(symbol ?? chart.market.symbol, defaultProvider());
+  const tf = String(timeframe ?? chart.market.timeframe);
+  const zone = condition === 'enters_zone' || condition === 'price_zone';
+  const proposal = {
+    id: `watch_${Math.random().toString(36).slice(2, 10)}`, provider, ticker, symbol: `${provider}:${ticker}`, timeframe: tf,
+    condition: zone ? 'enters_zone' : condition, label: String(label), note: String(note),
+  };
+  if (zone) {
+    const [lo, hi] = Array.isArray(price) ? price : [price?.low, price?.high];
+    if (!isNum(lo) || !isNum(hi) || lo > hi) throw new Error('proposeWatch: a zone condition needs price = [low, high] with low <= high');
+    Object.assign(proposal, { zone_low: lo, zone_high: hi });
+  } else {
+    if (!isNum(price)) throw new Error('proposeWatch: price must be a number');
+    proposal.price = price;
+  }
+  window.dispatchEvent(new CustomEvent(WATCH_EVENT, { detail: proposal }));
+  return proposal;
+}
+
+/** Proposal -> body for POST /api/alerts (local engine; the panel strips provider/timeframe for the backend). */
+export function proposalToAlert(p) {
+  const note = [p.label, p.note].filter(Boolean).join(' — ');
+  return {
+    symbol: p.ticker, provider: p.provider, timeframe: p.timeframe, condition: p.condition, note,
+    ...(p.condition === 'enters_zone' ? { zone_low: p.zone_low, zone_high: p.zone_high } : { price: p.price }),
+  };
+}

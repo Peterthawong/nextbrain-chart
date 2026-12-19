@@ -65,7 +65,9 @@ export function mountModeToggle(mode) {
   a.textContent = 'ส่งความคิดเห็น / แจ้งปัญหา';
   a.href = 'mailto:contact@nextbrainth.com?subject=Feedback%20-%20NextBrain%20Chart';
   a.title = 'contact@nextbrainth.com';
-  a.style.cssText = 'position:fixed;left:8px;bottom:6px;z-index:60;font:11px system-ui,sans-serif;' +
+  // Sits in the bottom bar to the right of Vela's range chips (1D 7D ... ทั้งหมด); on narrow screens it rises above the bar.
+  const wide = window.innerWidth >= 800;
+  a.style.cssText = `position:fixed;left:${wide ? 390 : 8}px;bottom:${wide ? 8 : 46}px;z-index:60;font:11px system-ui,sans-serif;` +
     'color:#64748b;text-decoration:none;opacity:.8;padding:2px 4px;border-radius:4px;background:rgba(15,19,28,.6)';
   a.onmouseenter = () => { a.style.color = '#cbd5e1'; a.style.opacity = '1'; };
   a.onmouseleave = () => { a.style.color = '#64748b'; a.style.opacity = '.8'; };
