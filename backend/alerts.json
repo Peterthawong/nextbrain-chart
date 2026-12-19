@@ -1,0 +1,15 @@
+[
+  {
+    "id": "alert_64329c8bb3f84c1ab15f81c28f424f8d",
+    "symbol": "USTECm",
+    "condition": "enters_zone",
+    "zone_low": 27264.362302955662,
+    "zone_high": 27437.937426108372,
+    "note": "",
+    "drawing_id": "dw-4",
+    "drawing_type": "box",
+    "status": "active",
+    "created_at": 1797652102645,
+    "triggered_at": null
+  }
+]
