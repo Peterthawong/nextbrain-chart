@@ -3,7 +3,7 @@
  * Connects Gemini / DeepSeek / OpenRouter / Groq directly from the browser (no server of ours)
  * to the 5 typed chart tools in aiTools.js.
  */
-import { getCandles, addZone, listAiDrawings, clearAiDrawings, proposeWatch } from './aiTools.js';
+import { getCandles, addZone, addPosition, listAiDrawings, clearAiDrawings, proposeWatch, AI_ZONE_TYPES } from './aiTools.js';
 
 export const CONFIG_KEY = 'nextbrain.quant.config';
 
@@ -111,22 +111,42 @@ const TOOL_DEFS = [
   },
   {
     name: 'addZone',
-    description: 'Draw a support/resistance zone box or horizontal line on the active chart in the ai-quant group. Keep label short (<= 18 chars). For type="box", pass 2 anchors with real numeric candle time (ms) and price.',
+    description: 'Draw a zone, level, annotation, or native Vela price-action drawing on the active chart in the ai-quant group. Types: box (2 anchors), hline (1 anchor with price), trendline (2 anchors), callout (2 anchors + text label), fairvaluegap (1 candle anchor at the MIDDLE candle of the 3-candle gap), orderblock (1 candle anchor at the OB candle), liquidity (1 candle anchor with price at high for BSL / low for SSL). Keep label short (<= 18 chars).',
     parameters: {
       type: 'object',
       properties: {
-        type: { type: 'string', enum: ['box', 'hline'], description: 'box for a price zone rectangle, hline for a horizontal level.' },
-        label: { type: 'string', description: 'Short label (<= 18 chars), e.g. "แนวรับ 15m", "BSL Sweep", "SSL Sweep", "EQH", "EQL", "FVG Bull", "FVG Bear", "OB Bull", "OB Bear", "OR 09:30-09:45" (Thai or English only, no Chinese characters).' },
+        type: {
+          type: 'string',
+          enum: [...AI_ZONE_TYPES],
+          description: 'box/trendline/callout need 2 anchors with time+price; hline needs 1 anchor with price; fairvaluegap/orderblock need 1 anchor with time (price optional); liquidity needs 1 anchor with time+price.',
+        },
+        label: { type: 'string', description: 'Short label (<= 18 chars), e.g. "แนวรับ 15m", "BSL Sweep", "SSL Sweep", "EQH", "EQL", "FVG Bull", "FVG Bear", "OB Bull", "OB Bear", "OR 09:30-09:45", "Trendline", "BOS" (Thai or English only, no Chinese characters). Required for callout (it is the displayed text).' },
         anchors: {
           type: 'array',
-          description: '2 anchors [{ time, price }, { time, price }] for box, or 1 anchor [{ price, time? }] for hline.',
+          description: '2 anchors [{time,price},{time,price}] for box/trendline/callout (callout: [0]=target point, [1]=text box center); 1 anchor [{time,price}] for hline/liquidity; 1 anchor [{time}] for fairvaluegap/orderblock (time = candle open time from getCandles()).',
           items: {
             type: 'object',
             properties: {
               time: { type: 'number', description: 'Unix timestamp in milliseconds from getCandles().' },
-              price: { type: 'number', description: 'Price level based on real candles.' },
+              price: { type: 'number', description: 'Price level based on real candles (for liquidity: high for BSL or low for SSL).' },
             },
-            required: ['price'],
+          },
+        },
+        options: {
+          type: 'object',
+          description: 'Optional native settings. fairvaluegap/orderblock: extend ("tested"|"half"|"filled"|"always" for FVG; "tested"|"half"|"broken"|"always" for OB), range ("body"|"wick" for OB), midline, border, fade, inverse (FVG), breaker (OB). liquidity: extend ("swept"|"broken"|"always"), markSweep. trendline: extendRight, extendLeft, arrow. All booleans except extend/range.',
+          properties: {
+            extend: { type: 'string', description: 'Native extend mode appropriate to the type.' },
+            range: { type: 'string', description: 'Order block zone: "body" or "wick".' },
+            midline: { type: 'boolean' },
+            border: { type: 'boolean' },
+            fade: { type: 'boolean' },
+            inverse: { type: 'boolean' },
+            breaker: { type: 'boolean' },
+            markSweep: { type: 'boolean' },
+            extendRight: { type: 'boolean' },
+            extendLeft: { type: 'boolean' },
+            arrow: { type: 'boolean' },
           },
         },
         showOn: {
@@ -136,6 +156,26 @@ const TOOL_DEFS = [
         },
       },
       required: ['type', 'anchors'],
+    },
+  },
+  {
+    name: 'addPosition',
+    description: 'Draw a native Vela Long/Short position plan (Entry, Stop Loss, Take Profit, automatic R:R, % levels, prices and live trade-progress tracking) on the active chart in the ai-quant group. Always read real candles first; stop and target must be on opposite sides of entry.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entry: { type: 'number', description: 'Entry price from real candles.' },
+        stop: { type: 'number', description: 'Stop-loss price (opposite side of entry from target).' },
+        target: { type: 'number', description: 'Take-profit price (opposite side of entry from stop).' },
+        entryTime: { type: 'number', description: 'Optional entry candle open time (epoch ms) from getCandles(); sets where trade progress starts.' },
+        endTime: { type: 'number', description: 'Optional right-edge time (epoch ms), usually the latest candle open time.' },
+        showOn: {
+          type: 'array',
+          description: 'Optional list of timeframe strings where the drawing is shown, e.g. ["15"].',
+          items: { type: 'string' },
+        },
+      },
+      required: ['entry', 'stop', 'target'],
     },
   },
   {
@@ -237,26 +277,28 @@ function buildSystemPrompt(ctx) {
     '',
     'กฎเหล็ก 3 ข้อที่ต้องปฏิบัติตามอย่างเคร่งครัด:',
     '1. ใช้ตัวเลขจริงเสมอ: ก่อนวาดโซนหรือสรุปแนวรับ-แนวต้าน ต้องเรียก getCandles() เพื่ออ่านแท่งเทียน OHLCV จริงทุกครั้ง ห้ามเดาหรือสมมติราคา/เวลา (anchors.time ต้องใช้ timestamp จาก getCandles() และควรละเว้นพารามิเตอร์ symbol เมื่อต้องการวิเคราะห์กราฟที่เปิดอยู่)',
-    '2. Self-Check Loop 1 รอบ: หลังเรียก addZone() ต้องเรียก listAiDrawings() เสมอเพื่อตรวจเช็กป้ายชื่อ (ควรสั้นไม่เกิน 18 ตัวอักษร), ระดับราคาให้สอดคล้องกับ high/low/close ของแท่งเทียนจริง, และไม่ซ้ำซ้อน หากพบข้อผิดพลาดหรือป้ายยาวเกินไป ให้เรียก clearAiDrawings(ids) แล้ววาดใหม่ให้เรียบร้อย 1 รอบ',
-    '3. Human-in-the-Loop: ห้ามแอบเปิดหรืออ้างว่าสร้าง Alert ให้แล้ว หากผู้ใช้ต้องการเฝ้าราคา หรือเมื่อวาดโซนหลักเสร็จในงานที่เกี่ยวกับแนวรับ/แนวต้าน/เฝ้าดู ให้เรียก proposeWatch() เพื่อให้การ์ดเด้งขึ้นมาให้ผู้ใช้กดปุ่ม "Start watching" เอง',
+    '2. Self-Check Loop 1 รอบ: หลังเรียก addZone() หรือ addPosition() ต้องเรียก listAiDrawings() เสมอเพื่อตรวจเช็กป้ายชื่อ (ควรสั้นไม่เกิน 18 ตัวอักษร), ระดับราคา/เวลาให้สอดคล้องกับ high/low/close/open time ของแท่งเทียนจริง, native price-action ต้อง anchor ที่เวลาแท่งที่ถูกต้องตามชนิด, ทิศและระดับ Entry/SL/TP ของ position ถูกต้อง, และไม่ซ้ำซ้อน หากพบข้อผิดพลาดหรือป้ายยาวเกินไป ให้เรียก clearAiDrawings(ids) แล้ววาดใหม่ให้เรียบร้อย 1 รอบ',
+    '3. Human-in-the-Loop: ห้ามแอบเปิดหรืออ้างว่าสร้าง Alert ให้แล้ว หากผู้ใช้ต้องการเฝ้าราคา หรือเมื่อวาดโซนหลัก/แผนเทรดเสร็จในงานที่เกี่ยวกับแนวรับ-แนวต้าน/เฝ้าดู ให้เรียก proposeWatch() เพื่อให้การ์ดเด้งขึ้นมาให้ผู้ใช้กดปุ่ม "Start watching" เอง',
     '',
     'กฎด้านภาษา:',
-    '- ตอบและเขียนข้อความทั้งหมด (รวมถึง label และ description ของทุก tool เช่น addZone และ proposeWatch) เป็นภาษาไทยหรืออังกฤษล้วน ห้ามมีตัวอักษรภาษาจีน ญี่ปุ่น หรือเกาหลีปนเด็ดขาด',
+    '- ตอบและเขียนข้อความทั้งหมด (รวมถึง label และ description ของทุก tool เช่น addZone, addPosition และ proposeWatch) เป็นภาษาไทยหรืออังกฤษล้วน ห้ามมีตัวอักษรภาษาจีน ญี่ปุ่น หรือเกาหลีปนเด็ดขาด',
     '',
-    'โหมด ICT/SMC Preset (ใช้ addZone ตัวเดิมเท่านั้น):',
-    '- เมื่อผู้ใช้ขอสแกน/วาด ICT/SMC ให้เรียก getCandles() ก่อนเสมอ (แนะนำ limit 100-150 แท่งเพื่อให้เห็น swing highs/lows ชัดพอ) แล้วสแกนจากแท่งเทียนจริงเท่านั้น ถ้าไม่พบ setup จริงให้บอกสั้นๆ ว่าไม่พบและห้ามวาดมั่ว',
-    '- ใช้ addZone ได้หลายครั้งในคำขอเดียวเมื่อพบหลาย setup แต่ละรายการต้องมีป้ายชื่อไม่ซ้ำกันและยาวไม่เกิน 18 ตัวอักษร ใช้ป้ายมาตรฐานด้านล่างเท่านั้น (ไม่ต้องต่อ timeframe ท้ายป้าย เพราะ showOn กำหนด timeframe แล้ว) เพื่อให้ระบบแยกสีอัตโนมัติ:',
-    '  • "BSL Sweep" (สีชมพู) = Buy-Side Liquidity sweep: ราคาวิกทะลุ swing high เดิมหรือ EQH แล้วกลับลง/ปิดต่ำกว่าแนว; วาด hline ที่ระดับ liquidity นั้น หรือ box ครอบช่วงไส้ที่ swept',
-    '  • "SSL Sweep" (สีฟ้า) = Sell-Side Liquidity sweep: ราคาวิกทะลุ swing low เดิมหรือ EQL แล้วกลับขึ้น/ปิดสูงกว่าแนว; วาด hline ที่ระดับนั้น หรือ box ครอบช่วงไส้ที่ swept',
-    '  • "EQH" (สีส้ม) / "EQL" (สีเขียวไลม์) = Equal Highs / Equal Lows: จุดสูงหรือต่ำใกล้เคียงกันอย่างน้อย 2 จุด (ต่างกันไม่เกิน ~0.1% ของราคา หรือ ~0.1×ATR) วาด hline ที่ระดับเดียวกัน (หรือ box แคบๆ ครอบช่วง equality)',
-    '  • "FVG Bull" (สีเขียวน้ำทะเล) / "FVG Bear" (สีม่วงชมพู) = Fair Value Gap แบบ 3 แท่ง: Bullish เมื่อ low ของแท่งที่ 3 > high ของแท่งที่ 1 (ช่องว่างระหว่าง high แท่ง1 ถึง low แท่ง3), Bearish เมื่อ high ของแท่งที่ 3 < low ของแท่งที่ 1; วาด box ด้วยเวลาแท่งที่ 1 และแท่งที่ 3 และราคา high/low จริงของช่องว่าง',
-    '  • "OB Bull" (สีม่วงคราม) / "OB Bear" (สีชมพูแดง) = Order Block: แท่งเทียนตรงข้ามทิศ (Bullish OB = แท่งลงสุดท้ายก่อน displacement ขึ้น; Bearish OB = แท่งขึ้นสุดท้ายก่อน displacement ลง) ที่ทำให้เกิดการทะลุโครงสร้าง/FVG; วาด box ครอบ high-low ของแท่ง OB ตั้งแต่เวลาแท่ง OB ถึงแท่งล่าสุด',
-    '  • "OR 09:30-09:45" (สีทอง) = Opening Range 09:30–09:45 ET (เวลาไทย 21:30–21:45 น. ช่วง EST; ช่วง EDT เป็น 20:30–20:45 น.): เวลาแท่งเทียนเป็น unix ms (UTC) ให้แปลงเป็น America/New_York เพื่อหาแท่งในช่วง 09:30–09:45 ET ของเซสชันล่าสุดที่มีข้อมูล แล้ววาด box จาก high สูงสุดถึง low ต่ำสุดของกรอบ ตั้งแต่เวลาเริ่ม 09:30 ET ถึงเวลา 09:45 ET; ถ้า timeframe ปัจจุบันหยาบกว่า 15m ให้เรียก getCandles({ timeframe: "15", limit: 150 }) เพื่อคำนวณกรอบก่อนวาด และส่ง showOn ครอบทั้ง timeframe ปัจจุบันและ timeframe ที่ใช้คำนวณ; ถ้าไม่พบแท่งในช่วงเวลานี้ ห้ามเดา ให้แจ้งผู้ใช้สั้นๆ',
-    '- หลังวาดครบทุกครั้งให้ทำ Self-Check ตามกฎข้อ 2 (ตรวจป้ายยาวเกิน 18 ตัวอักษร ราคา/เวลา และรายการซ้ำ) และใช้ผล color จาก listAiDrawings() ยืนยันว่าแต่ละ setup ได้สีตามที่กำหนด',
+    'โหมด ICT/SMC และ Native Drawings (ใช้ addZone/addPosition เท่านั้น):',
+    '- เมื่อผู้ใช้ขอสแกน/วาด ICT/SMC/วางแผนเทรด ให้เรียก getCandles() ก่อนเสมอ (แนะนำ limit 100-150 แท่งเพื่อให้เห็น swing highs/lows ชัดพอ) แล้วสแกนจากแท่งเทียนจริงเท่านั้น ถ้าไม่พบ setup จริงให้บอกสั้นๆ ว่าไม่พบและห้ามวาดมั่ว',
+    '- ใช้ addZone/addPosition ได้หลายครั้งในคำขอเดียวเมื่อพบหลาย setup แต่ละรายการต้องมีป้ายชื่อไม่ซ้ำกันและยาวไม่เกิน 18 ตัวอักษร (ยกเว้น position ที่ Vela แสดง label อัตโนมัติ) ใช้ป้ายมาตรฐานด้านล่างเท่านั้น (ไม่ต้องต่อ timeframe ท้ายป้าย เพราะ showOn กำหนด timeframe แล้ว) เพื่อให้ระบบแยกสีอัตโนมัติ:',
+    '  • "BSL Sweep" (สีชมพู) / "SSL Sweep" (สีฟ้า) = Liquidity Sweep: ใช้ addZone type="liquidity" 1 anchor { time: เวลาแท่งที่ไส้กวาด liquidity, price: high ของแท่งนั้นสำหรับ BSL หรือ low สำหรับ SSL } โดย Vela จะกำหนดฝั่งจากราคา anchor เทียบกับกึ่งกลางแท่งจริง และลากเส้นต่อจน swept/broken พร้อมทำเครื่องหมายกากบาทให้เอง (options.extend = "swept"|"broken"|"always" ได้) ใช้ hline/box แบบเดิมเฉพาะเมื่อไม่มีแท่งอ้างอิงจริง',
+    '  • "FVG Bull" (สีเขียวน้ำทะเล) / "FVG Bear" (สีม่วงชมพู) = Fair Value Gap: ใช้ addZone type="fairvaluegap" 1 anchor { time: เวลา open ของแท่งกลาง (แท่งที่ 2 จาก 3 แท่งของช่องว่าง) } โดย Vela จะคำนวณช่องว่างจากแท่งจริงให้เองและขยายต่อจนถึง tested/half/filled ตาม options.extend (ค่าเริ่มต้น filled) ห้ามใส่ anchor เวลาแท่งที่ 1 หรือ 3 และไม่ต้องคำนวณราคาช่องว่างเอง',
+    '  • "OB Bull" (สีม่วงคราม) / "OB Bear" (สีชมพูแดง) = Order Block: ใช้ addZone type="orderblock" 1 anchor { time: เวลา open ของแท่ง OB } โดย Vela กำหนดทิศจากแท่งจริง: Bullish OB ต้อง anchor ที่แท่งลง (close < open) ก่อน displacement ขึ้น, Bearish OB ต้อง anchor ที่แท่งขึ้น (close > open) ก่อน displacement ลง; options.range = "body"|"wick", options.extend = "tested"|"half"|"broken"|"always"',
+    '  • "EQH" (สีส้ม) / "EQL" (สีเขียวไลม์) = Equal Highs / Equal Lows: Vela ยังไม่มี native type ให้ใช้ addZone type="hline" ที่ระดับเดียวกัน (หรือ box แคบๆ) โดยจุดสูง/ต่ำต้องต่างกันไม่เกิน ~0.1% ของราคา หรือ ~0.1×ATR',
+    '  • "OR 09:30-09:45" (สีทอง) = Opening Range 09:30–09:45 ET (เวลาไทย 21:30–21:45 น. ช่วง EST; ช่วง EDT เป็น 20:30–20:45 น.): ยังใช้ addZone type="box" ครอบ high-low ของแท่งในช่วง 09:30–09:45 ET ของเซสชันล่าสุด ตั้งแต่เวลาเริ่ม 09:30 ET ถึงเวลา 09:45 ET; เวลาแท่งเป็น unix ms (UTC) ให้แปลงเป็น America/New_York; ถ้า timeframe ปัจจุบันหยาบกว่า 15m ให้เรียก getCandles({ timeframe: "15", limit: 150 }) และส่ง showOn ครอบทั้งสอง timeframe; ถ้าไม่พบแท่งในช่วงเวลานี้ ห้ามเดา',
+    '  • Trendline / CHoCH / BOS: ใช้ addZone type="trendline" 2 anchors { time, price } ที่ swing point จริงจากแท่งเทียน และใส่ label สั้นๆ (<=18 ตัวอักษร) เช่น "Trendline", "BOS", "CHoCH"; ใส่ options.extendRight = true ได้ถ้าต้องการลากต่อ',
+    '  • Callout annotation: ใช้ addZone type="callout" 2 anchors โดย anchor[0] = จุดเป้าหมายที่ต้องการชี้ (แท่ง/ระดับราคาจริง) และ anchor[1] = จุดกึ่งกลางกล่องข้อความที่เยื้องออกไป (เช่น สูงหรือต่ำกว่าเป้าหมาย 1-2 แท่ง) label คือข้อความที่แสดง (<=18 ตัวอักษร) เหมาะกับ annotate จุด sweep/BOS/CHoCH',
+    '  • แผนเทรด Long/Short: ใช้ addPosition ด้วย entry, stop, target (ราคาจริงจากแท่งเทียน) พร้อม entryTime = เวลา open ของแท่งที่เข้า และ endTime = เวลาล่าสุด (ถ้าต้องการ) โดย stop กับ target ต้องอยู่คนละฝั่งของ entry เสมอ; Vela จะแสดง LONG/SHORT · R:R, Target %, Stop %, ราคา SL/TP และติดตามผลกำไร/ขาดทุนให้เอง; ถ้าเหมาะสมให้ proposeWatch แบบ enters_zone ที่โซนเข้าเพื่อให้ผู้ใช้กด "Start watching" เอง',
+    '- หลังวาดครบทุกครั้งให้ทำ Self-Check ตามกฎข้อ 2 (ตรวจป้ายยาวเกิน 18 ตัวอักษร ราคา/เวลา/ชนิด drawing และรายการซ้ำ) และใช้ผล color/props/levels จาก listAiDrawings() ยืนยันว่าแต่ละรายการถูกต้อง',
     '',
     'รูปแบบคำตอบสุดท้าย:',
     '- ตอบเป็นภาษาไทย สั้นกระชับไม่เกิน 2 บรรทัด',
-    '- ระบุตัวเลขจริงจากแท่งเทียน และถ้าเสนอ watch ให้บอกให้ผู้ใช้กด "Start watching" บนการ์ด',
+    '- ระบุตัวเลขจริงจากแท่งเทียน (รวม R:R/Entry/SL/TP ถ้าเพิ่งวาดแผนเทรด) และถ้าเสนอ watch ให้บอกให้ผู้ใช้กด "Start watching" บนการ์ด',
     '- หากผู้ใช้สั่งแค่ล้างโซน ให้เรียก clearAiDrawings() แล้วสรุปสั้นๆ 1-2 บรรทัดโดยไม่ต้องเรียก getCandles() เว้นแต่จำเป็น',
     '- บรรทัดสุดท้ายของทุกคำตอบ ให้แนบคำถามแนะนำต่อยอด 3 ข้อที่อิงจากบริบท/ราคา/โซนที่เพิ่งวิเคราะห์ (ภาษาไทยสั้นกระชับไม่เกิน 28 ตัวอักษรต่อปุ่ม) ในรูปแบบ:',
     '  [[SUGGESTIONS: คำถามสั้น1 | คำถามสั้น2 | คำถามสั้น3]]',
@@ -329,6 +371,14 @@ async function runToolCall(name, rawArgs, { activeSymbol, activeTf, onStep, stat
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
   const id = `step_${state.seq++}`;
   const emit = (patch) => onStep?.({ id, tool: name, ...patch });
+  const toNum = (v) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim()) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    }
+    return undefined;
+  };
 
   try {
     if (name === 'getCandles') {
@@ -375,24 +425,65 @@ async function runToolCall(name, rawArgs, { activeSymbol, activeTf, onStep, stat
     }
 
     if (name === 'addZone') {
-      const type = args.type === 'hline' ? 'hline' : 'box';
+      const type = String(args.type || 'box');
       const label = args.label ? String(args.label).trim() : '';
-      emit({ status: 'running', label: type === 'hline' ? 'กำลังตีเส้นระดับราคาบนกราฟ...' : 'กำลังตีกรอบโซนบนกราฟ...' });
+      const kindLabel = {
+        box: 'กล่องโซน', hline: 'เส้นระดับราคา', trendline: 'เส้นแนวโน้ม', callout: 'คำอธิบาย',
+        fairvaluegap: 'FVG', orderblock: 'Order Block', liquidity: 'Liquidity',
+      }[type] ?? type;
+      const runningLabel = {
+        box: 'กำลังตีกรอบโซนบนกราฟ...', hline: 'กำลังตีเส้นระดับราคาบนกราฟ...',
+        trendline: 'กำลังวาดเส้นแนวโน้มบนกราฟ...', callout: 'กำลังวาดคำอธิบายบนกราฟ...',
+        fairvaluegap: 'กำลังวาด FVG แบบ native...', orderblock: 'กำลังวาด Order Block แบบ native...',
+        liquidity: 'กำลังวาด Liquidity แบบ native...',
+      }[type] ?? 'กำลังวาดโซนบนกราฟ...';
+      emit({ status: 'running', label: runningLabel });
       const d = addZone({
         type,
         label: label || undefined,
         anchors: args.anchors,
+        options: args.options && typeof args.options === 'object' ? args.options : undefined,
         showOn: Array.isArray(args.showOn) && args.showOn.length ? args.showOn.map(String) : [String(activeTf)],
       });
       state.zonesAdded += 1;
-      const ps = (d.anchors ?? []).map((a) => a.price);
-      const priceText = ps.length > 1 ? `${Math.min(...ps)} – ${Math.max(...ps)}` : `${ps[0]}`;
+      const ps = (d.anchors ?? []).map((a) => a.price).filter((n) => Number.isFinite(n));
+      const hidePrices = type === 'fairvaluegap' || type === 'orderblock' || type === 'callout';
+      const priceText = hidePrices ? '' : (ps.length > 1 ? `${Math.min(...ps)} – ${Math.max(...ps)}` : `${ps[0]}`);
       emit({
         status: 'done',
-        label: `วาด${type === 'hline' ? 'เส้น' : 'กล่องโซน'}แล้ว${label ? ` "${label}"` : ''} (${priceText})`,
+        label: `วาด${kindLabel}แล้ว${label ? ` "${label}"` : ''}${priceText ? ` (${priceText})` : ''}`,
         meta: { id: d.id, type, label, prices: ps },
       });
-      return { ok: true, id: d.id, type: d.type, label: d.text?.value ?? label, anchors: d.anchors, showOn: d.showOn ?? null };
+      return {
+        ok: true, id: d.id, type: d.type, label: d.text?.value ?? label,
+        anchors: d.anchors, props: d.props ?? null, showOn: d.showOn ?? null,
+      };
+    }
+
+    if (name === 'addPosition') {
+      const entry = toNum(args.entry);
+      const stop = toNum(args.stop);
+      const target = toNum(args.target);
+      emit({ status: 'running', label: 'กำลังวาดแผนเทรด Entry/SL/TP บนกราฟ...' });
+      const d = addPosition({
+        entry,
+        stop,
+        target,
+        entryTime: toNum(args.entryTime),
+        endTime: toNum(args.endTime),
+        showOn: Array.isArray(args.showOn) && args.showOn.length ? args.showOn.map(String) : [String(activeTf)],
+      });
+      state.zonesAdded += 1;
+      const dir = d.direction === 'long' ? 'LONG' : 'SHORT';
+      emit({
+        status: 'done',
+        label: `วาดแผนเทรด ${dir} แล้ว (Entry ${entry} · SL ${stop} · TP ${target} · R:R ${d.rr})`,
+        meta: { id: d.id, type: 'position', direction: d.direction, rr: d.rr, levels: d.levels },
+      });
+      return {
+        ok: true, id: d.id, type: d.type, direction: d.direction, rr: d.rr,
+        entry, stop, target, anchors: d.anchors, showOn: d.showOn ?? null,
+      };
     }
 
     if (name === 'listAiDrawings') {

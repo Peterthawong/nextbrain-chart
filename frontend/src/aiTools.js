@@ -3,17 +3,20 @@
  * No LLM is wired in yet and nothing here talks to a server of ours — everything runs in the browser.
  *
  *   getCandles      read OHLCV for any symbol the app supports
- *   addZone         draw a box / horizontal line, tagged into the 'ai-quant' group
+ *   addZone         draw a zone/level/annotation (box, hline, trendline, callout, native fairvaluegap/orderblock/liquidity) in 'ai-quant'
+ *   addPosition     draw a native Long/Short risk-reward plan (entry, stop, target, R:R) in 'ai-quant'
  *   listAiDrawings  read back only the AI's own drawings (for a self-check loop)
  *   clearAiDrawings remove AI drawings only — the user's own drawings are never touched
  *   proposeWatch    PROPOSE an alert (human-in-the-loop): shows a card, the user presses "Start watching"
  */
-import { fetchCandles, parseSymbol } from './marketData.js';
+import { fetchCandles, parseSymbol, tfToMs } from './marketData.js';
 import { getMode } from './sourceMode.js';
 
 export const AI_GROUP_ID = 'ai-quant';
 export const AI_GROUP_NAME = 'AI Quant';
 export const WATCH_EVENT = 'nbc:propose-watch';
+/** Built-in Vela drawing types the AI is allowed to create through addZone. */
+export const AI_ZONE_TYPES = ['box', 'hline', 'trendline', 'callout', 'fairvaluegap', 'orderblock', 'liquidity'];
 
 let ws = null;
 /** Call once with the VelaWorkspace. */
@@ -83,49 +86,17 @@ export function inferZoneTone(label = '') {
   return ZONE_TONES.neutral;
 }
 
-/**
- * Draw a zone or horizontal level matching Vela 0.11.4's exact DrawingText & DrawingController spec:
- * - Native `d.text` with required `value`, `size` ('small' = 12px), `hAlign`, `vAlign` (+ `color`, `bold`, `place`, `side`).
- * - `showOn` is applied via `chart.drawings.update()` because Vela 0.11.4's `DrawingController.add()` drops `init.showOn`.
- * - `bringToFront()` lifts the drawing above the candlestick layer (`startZ` defaults to `price - 0.5`, which buries
- *   box/hline text behind candles since `box` labels have no background halo stroke).
- * - Groups passed to `drawings.add()` are ignored by Vela, so the drawing is added to 'ai-quant' via `setGroups()`.
- */
-export function addZone({ type = 'box', label, anchors, style, showOn, cell } = {}) {
-  const chart = chartOf(cell);
-  if (type !== 'box' && type !== 'hline') throw new Error(`addZone: type must be 'box' or 'hline', got '${type}'`);
-  const need = type === 'box' ? 2 : 1;
-  if (!Array.isArray(anchors) || anchors.length < need || !anchors.slice(0, need).every((a) => isNum(a?.price))) {
-    throw new Error(`addZone: '${type}' needs ${need} anchor(s) with a numeric price${type === 'box' ? ' and time' : ''}`);
-  }
-  const lastTime = chart.getVisibleRange()?.to ?? Date.now();
-  const pts = anchors.slice(0, need).map((a) => ({ time: isNum(a.time) ? a.time : lastTime, price: a.price }));
-  if (type === 'box' && !anchors.slice(0, 2).every((a) => isNum(a.time))) throw new Error("addZone: 'box' anchors need a numeric time");
-
-  const cleanLabel = label != null ? String(label).replace(/\s+/g, ' ').trim() : '';
-  const tone = inferZoneTone(cleanLabel);
-  const resolvedStyle = type === 'box'
-    ? { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: tone.fillColor, ...(style ?? {}) }
-    : { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...(style ?? {}) };
-  const text = cleanLabel
-    ? {
-        value: cleanLabel,
-        color: tone.textColor,
-        size: 'small',
-        hAlign: type === 'hline' ? 'right' : 'center',
-        vAlign: type === 'hline' ? 'top' : 'center',
-        bold: true,
-        ...(type === 'hline' ? { place: 'end', side: 'above' } : {}),
-      }
-    : undefined;
-
-  const d = chart.drawings.add(type, {
-    paneId: 'price',
-    anchors: pts,
-    style: resolvedStyle,
-    ...(text ? { text } : {}),
-  });
-  if (!d) throw new Error('addZone: the renderer could not create the drawing');
+const ZONE_SPECS = {
+  box: { anchors: 2, requireTime: true, requirePrice: true },
+  hline: { anchors: 1, requireTime: false, requirePrice: true },
+  trendline: { anchors: 2, requireTime: true, requirePrice: true },
+  callout: { anchors: 2, requireTime: true, requirePrice: true },
+  fairvaluegap: { anchors: 1, requireTime: true, requirePrice: false },
+  orderblock: { anchors: 1, requireTime: true, requirePrice: false },
+  liquidity: { anchors: 1, requireTime: true, requirePrice: true },
+};
+/** Apply the shared AI metadata: showOn (add() drops it in 0.11.4), front z-order, and the ai-quant group. */
+function tagAiDrawing(chart, d, showOn) {
   if (Array.isArray(showOn) && showOn.length && typeof chart.drawings.update === 'function') {
     chart.drawings.update(d.id, { showOn: normalizeBands(showOn) });
   }
@@ -136,20 +107,201 @@ export function addZone({ type = 'box', label, anchors, style, showOn, cell } = 
   const ai = groups.find((g) => g.id === AI_GROUP_ID);
   const others = groups.filter((g) => g.id !== AI_GROUP_ID);
   chart.drawings.setGroups([...others, { id: AI_GROUP_ID, name: AI_GROUP_NAME, ids: [...(ai?.ids ?? []), d.id] }]);
+}
+
+function buildZoneText(type, label, tone) {
+  if (!label) return undefined;
+  const base = { value: label, color: tone.textColor, size: 'small', bold: true };
+  if (type === 'hline') return { ...base, hAlign: 'right', vAlign: 'top', place: 'end', side: 'above' };
+  if (type === 'box') return { ...base, hAlign: 'center', vAlign: 'center' };
+  if (type === 'callout') return { ...base, hAlign: 'center', vAlign: 'center' };
+  if (type === 'trendline') return { ...base, hAlign: 'center', vAlign: 'bottom', place: 'middle', side: 'above' };
+  // Native price-action tools paint d.text through paintLabel() at their zone/line handle.
+  return { ...base, hAlign: 'left', vAlign: 'top' };
+}
+
+function buildZoneStyle(type, tone, style, opt) {
+  const custom = style && typeof style === 'object' ? style : {};
+  if (type === 'box') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: tone.fillColor, ...custom };
+  if (type === 'hline') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...custom };
+  if (type === 'callout') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: '#172033', ...custom };
+  if (type === 'trendline') {
+    const s = { lineColor: tone.lineColor, lineWidth: 2, lineStyle: 'solid', ...custom };
+    if (typeof opt.extendLeft === 'boolean') s.extendLeft = opt.extendLeft;
+    if (typeof opt.extendRight === 'boolean') s.extendRight = opt.extendRight;
+    if (typeof opt.arrow === 'boolean') s.arrowRight = opt.arrow;
+    return s;
+  }
+  if (type === 'liquidity') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...custom };
+  return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', ...custom };
+}
+
+function buildNativeProps(type, opt, tone) {
+  const props = {};
+  if (type === 'fairvaluegap') {
+    if (['tested', 'half', 'filled', 'always'].includes(opt.extend)) props.extend = opt.extend;
+    for (const k of ['midline', 'border', 'fade', 'inverse']) if (typeof opt[k] === 'boolean') props[k] = opt[k];
+    if (typeof opt.upColor === 'string') props.upColor = opt.upColor;
+    if (typeof opt.downColor === 'string') props.downColor = opt.downColor;
+    if (!props.upColor && tone === ZONE_TONES.fvgBull) props.upColor = tone.fillColor;
+    if (!props.downColor && tone === ZONE_TONES.fvgBear) props.downColor = tone.fillColor;
+  } else if (type === 'orderblock') {
+    if (['body', 'wick'].includes(opt.range)) props.range = opt.range;
+    if (['tested', 'half', 'broken', 'always'].includes(opt.extend)) props.extend = opt.extend;
+    for (const k of ['midline', 'border', 'fade', 'breaker']) if (typeof opt[k] === 'boolean') props[k] = opt[k];
+    if (typeof opt.upColor === 'string') props.upColor = opt.upColor;
+    if (typeof opt.downColor === 'string') props.downColor = opt.downColor;
+    if (!props.upColor && tone === ZONE_TONES.obBull) props.upColor = tone.fillColor;
+    if (!props.downColor && tone === ZONE_TONES.obBear) props.downColor = tone.fillColor;
+  } else if (type === 'liquidity') {
+    if (['swept', 'broken', 'always'].includes(opt.extend)) props.extend = opt.extend;
+    if (typeof opt.markSweep === 'boolean') props.markSweep = opt.markSweep;
+  }
+  return props;
+}
+
+/**
+ * Draw a zone, level, annotation, or native price-action drawing matching Vela 0.11.4's controller:
+ * - `box`/`trendline`/`callout` take 2 anchors { time, price }; `hline`/`liquidity` take 1 { time?, price };
+ *   native `fairvaluegap`/`orderblock` take 1 candle anchor { time } (price is optional/unused by their geometry).
+ * - Native `d.text` with required `value`, `size` ('small' = 12px), `hAlign`, `vAlign` (+ `color`, `bold`, `place`, `side`).
+ * - `showOn` is applied via `chart.drawings.update()` because Vela 0.11.4's `DrawingController.add()` drops `init.showOn`.
+ * - `bringToFront()` lifts the drawing above the candlestick layer (`startZ` defaults to `price - 0.5`, which buries
+ *   box/hline text behind candles since `box` labels have no background halo stroke).
+ * - Groups passed to `drawings.add()` are ignored by Vela, so the drawing is added to 'ai-quant' via `setGroups()`.
+ */
+export function addZone({ type = 'box', label, anchors, style, options, props, showOn, cell } = {}) {
+  const chart = chartOf(cell);
+  const typeKey = String(type || 'box');
+  const spec = ZONE_SPECS[typeKey];
+  if (!spec) throw new Error(`addZone: type must be one of ${AI_ZONE_TYPES.join(', ')}, got '${type}'`);
+  if (!Array.isArray(anchors) || anchors.length < spec.anchors) {
+    throw new Error(`addZone: '${typeKey}' needs ${spec.anchors} anchor(s)`);
+  }
+  const source = anchors.slice(0, spec.anchors);
+  if (spec.requireTime && !source.every((a) => isNum(a?.time))) {
+    throw new Error(`addZone: '${typeKey}' anchors need a numeric time (epoch ms from getCandles())`);
+  }
+  if (spec.requirePrice && !source.every((a) => isNum(a?.price))) {
+    throw new Error(`addZone: '${typeKey}' anchors need a numeric price`);
+  }
+
+  const lastTime = chart.getVisibleRange()?.to ?? Date.now();
+  const pts = source.map((a) => ({
+    time: isNum(a?.time) ? a.time : lastTime,
+    price: isNum(a?.price) ? a.price : 0,
+  }));
+  const cleanLabel = label != null ? String(label).replace(/\s+/g, ' ').trim() : '';
+  if (typeKey === 'callout' && !cleanLabel) throw new Error("addZone: 'callout' needs a short text label");
+  const opt = {
+    ...(props && typeof props === 'object' ? props : {}),
+    ...(options && typeof options === 'object' ? options : {}),
+  };
+
+  const tone = inferZoneTone(cleanLabel);
+  const resolvedStyle = buildZoneStyle(typeKey, tone, style, opt);
+  const text = buildZoneText(typeKey, cleanLabel, tone);
+  const nativeProps = buildNativeProps(typeKey, opt, tone);
+  const d = chart.drawings.add(typeKey, {
+    paneId: 'price',
+    anchors: pts,
+    style: resolvedStyle,
+    ...(text ? { text } : {}),
+    ...(Object.keys(nativeProps).length ? { props: nativeProps } : {}),
+  });
+  if (!d) throw new Error(`addZone: the renderer could not create '${typeKey}'`);
+  tagAiDrawing(chart, d, showOn);
   return chart.drawings.all().find((x) => x.id === d.id) ?? d;
 }
 
-/** The AI's drawings on a chart: `[{ id, type, label, anchors, prices, showOn, color }]`. */
+/**
+ * Draw a native Vela Long/Short Position tool (Entry, Stop Loss, Take Profit, automatic R:R,
+ * % levels and live trade-progress tracking) in the ai-quant group.
+ * `entryTime` is the entry candle's open time; `endTime` is the box's right edge (defaults to the
+ * latest visible candle or 10 bars after entry).
+ */
+export function addPosition({
+  entry, stop, target, entryTime, endTime, style, showOn, cell, riskPercent, accountBalance,
+} = {}) {
+  const chart = chartOf(cell);
+  if (![entry, stop, target].every(isNum)) throw new Error('addPosition: entry, stop and target must be numeric prices');
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
+  if (risk < 1e-12 || reward < 1e-12) throw new Error('addPosition: stop and target must differ from entry');
+  if ((target - entry) * (entry - stop) <= 0) {
+    throw new Error('addPosition: stop and target must be on opposite sides of entry');
+  }
+  const long = target > entry;
+  const rr = reward / risk;
+  const lastTime = chart.getVisibleRange()?.to ?? Date.now();
+  let barMs = 15 * 60_000;
+  try { barMs = tfToMs(chart.market?.timeframe ?? '15') || barMs; } catch { /* fallback 15m */ }
+  const tEntry = isNum(entryTime) ? entryTime : lastTime;
+  let tEnd = isNum(endTime) ? endTime : Math.max(lastTime, tEntry);
+  if (tEnd <= tEntry) tEnd = tEntry + Math.max(barMs * 10, 60_000);
+
+  const anchors = [
+    { time: tEntry, price: entry },
+    { time: tEnd, price: stop },
+    { time: tEnd, price: target },
+  ];
+  const nativeProps = {
+    showText: true,
+    showHeader: true,
+    showPrices: true,
+    showLossSize: true,
+    showTargetLabel: true,
+    showStopLabel: true,
+    showProgress: true,
+    profitColor: '#10b981',
+    lossColor: '#ef4444',
+    ...(isNum(riskPercent) ? { riskPercent } : {}),
+    ...(isNum(accountBalance) ? { accountBalance } : {}),
+  };
+  const d = chart.drawings.add('position', {
+    paneId: 'price',
+    anchors,
+    style: {
+      lineColor: '#e2e8f0', lineWidth: 1, lineStyle: 'solid', priceLabels: true,
+      ...(style && typeof style === 'object' ? style : {}),
+    },
+    text: { color: '#e2e8f0', size: 'small' },
+    props: nativeProps,
+  });
+  if (!d) throw new Error("addPosition: the renderer could not create 'position'");
+  tagAiDrawing(chart, d, showOn);
+  const doc = chart.drawings.all().find((x) => x.id === d.id) ?? d;
+  return {
+    ...(doc || {}),
+    rr: Number(rr.toFixed(2)),
+    direction: long ? 'long' : 'short',
+    levels: { entry, stop, target },
+  };
+}
+
+/** The AI's drawings on a chart: `[{ id, type, label, anchors, prices, showOn, color, props }]`. */
 export function listAiDrawings({ cell } = {}) {
   const chart = chartOf(cell);
   const ids = groupIds(chart);
   return chart.drawings.all().filter((d) => ids.has(d.id)).map((d) => {
-    const ps = (d.anchors ?? []).map((a) => a.price);
-    return {
+    const ps = (d.anchors ?? []).map((a) => a.price).filter(isNum);
+    const isPA = d.type === 'fairvaluegap' || d.type === 'orderblock';
+    const item = {
       id: d.id, type: d.type, label: d.text?.value ?? '', anchors: d.anchors, showOn: d.showOn ?? null,
       color: d.style?.lineColor ?? null,
-      prices: ps.length > 1 ? { low: Math.min(...ps), high: Math.max(...ps) } : { price: ps[0] },
+      prices: isPA ? null : (ps.length > 1 ? { low: Math.min(...ps), high: Math.max(...ps) } : { price: ps[0] }),
+      props: d.props ?? null,
     };
+    if (d.type === 'position' && ps.length >= 3) {
+      const [entry, stop, target] = ps;
+      const risk = Math.abs(entry - stop);
+      item.levels = {
+        entry, stop, target,
+        direction: target > entry ? 'long' : 'short',
+        rr: risk > 0 ? Number((Math.abs(target - entry) / risk).toFixed(2)) : 0,
+      };
+    }
+    return item;
   });
 }
 

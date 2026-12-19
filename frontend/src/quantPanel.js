@@ -524,7 +524,7 @@ export function mountQuantPanel(ws) {
         clearInterval(timer);
         liveRow.remove();
         const parts = [`ใช้เวลาทำงาน ${fmtElapsed(elapsedMs)}`];
-        if (zonesAdded > 0) parts.push(`วาดโซนแล้ว ${zonesAdded} รายการ`);
+        if (zonesAdded > 0) parts.push(`วาดโซน/แผนเทรดแล้ว ${zonesAdded} รายการ`);
         if (watchesProposed > 0) parts.push(`เสนอเฝ้าดู ${watchesProposed} รายการ`);
         sumLeft.textContent = parts.join(' · ');
         if (stepNodes.size === 0) stepsBox.remove();
