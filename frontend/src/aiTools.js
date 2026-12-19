@@ -37,8 +37,25 @@ function groupIds(chart) {
   return new Set(chart.drawings.groups().find((g) => g.id === AI_GROUP_ID)?.ids ?? []);
 }
 
+const ZONE_TONES = {
+  resistance: { lineColor: '#f87171', fillColor: 'rgba(248, 113, 113, 0.14)', textColor: '#fecaca' },
+  support: { lineColor: '#34d399', fillColor: 'rgba(52, 211, 153, 0.14)', textColor: '#a7f3d0' },
+  breakout: { lineColor: '#fbbf24', fillColor: 'rgba(251, 191, 36, 0.14)', textColor: '#fde68a' },
+  neutral: { lineColor: '#60a5fa', fillColor: 'rgba(96, 165, 250, 0.14)', textColor: '#dbeafe' },
+};
+
+/** Pick a crisp dark-theme color tone from the drawing label (Thai or English). */
+export function inferZoneTone(label = '') {
+  const s = String(label).toLowerCase();
+  if (/ต้าน|resist|supply|sell|short|\bres\b/.test(s)) return ZONE_TONES.resistance;
+  if (/รับ|support|demand|buy|long|\bsup\b/.test(s)) return ZONE_TONES.support;
+  if (/เบรก|break|trigger|pivot|เฝ้า|watch|target|\btp\b|จุดตัด/.test(s)) return ZONE_TONES.breakout;
+  return ZONE_TONES.neutral;
+}
+
 /**
- * Draw a zone. `type: 'box'` needs two anchors `{ time, price }`; `'hline'` needs one `{ price }` (time optional).
+ * Draw a zone or horizontal level with Vela's native `text` label enabled (12px `small`, bold, high-contrast color).
+ * `type: 'box'` needs two anchors `{ time, price }`; `'hline'` needs one `{ price }` (time optional).
  * `showOn` = timeframe bands (`['15']`, `['60','240']`) the drawing is limited to. Returns the serialized drawing.
  * Groups passed to `drawings.add()` are ignored by Vela, so the drawing is put into the 'ai-quant' group with
  * `drawings.setGroups()` right after it exists (other groups are kept as they are).
@@ -53,9 +70,25 @@ export function addZone({ type = 'box', label, anchors, style, showOn, cell } = 
   const lastTime = chart.getVisibleRange()?.to ?? Date.now();
   const pts = anchors.slice(0, need).map((a) => ({ time: isNum(a.time) ? a.time : lastTime, price: a.price }));
   if (type === 'box' && !anchors.slice(0, 2).every((a) => isNum(a.time))) throw new Error("addZone: 'box' anchors need a numeric time");
+
+  const cleanLabel = label != null ? String(label).replace(/\s+/g, ' ').trim() : '';
+  const tone = inferZoneTone(cleanLabel);
+  const resolvedStyle = type === 'box'
+    ? { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: tone.fillColor, ...(style ?? {}) }
+    : { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...(style ?? {}) };
+  // Vela 0.11.4 native labels: `size: 'small'` = 12px; `hline` supports `place`/`side` + built-in dark halo stroke.
+  const text = cleanLabel
+    ? {
+        value: cleanLabel,
+        color: tone.textColor,
+        size: 'small',
+        bold: true,
+        ...(type === 'hline' ? { place: 'end', side: 'above' } : {}),
+      }
+    : undefined;
+
   const d = chart.drawings.add(type, {
-    paneId: 'price', anchors: pts,
-    ...(style ? { style } : {}), ...(label ? { text: { value: String(label) } } : {}), ...(showOn ? { showOn } : {}),
+    paneId: 'price', anchors: pts, style: resolvedStyle, ...(text ? { text } : {}), ...(showOn ? { showOn } : {}),
   });
   if (!d) throw new Error('addZone: the renderer could not create the drawing');
   const groups = chart.drawings.groups();
@@ -65,7 +98,7 @@ export function addZone({ type = 'box', label, anchors, style, showOn, cell } = 
   return chart.drawings.all().find((x) => x.id === d.id) ?? d;
 }
 
-/** The AI's drawings on a chart: `[{ id, type, label, anchors, prices, showOn }]`. */
+/** The AI's drawings on a chart: `[{ id, type, label, anchors, prices, showOn, color }]`. */
 export function listAiDrawings({ cell } = {}) {
   const chart = chartOf(cell);
   const ids = groupIds(chart);
@@ -73,6 +106,7 @@ export function listAiDrawings({ cell } = {}) {
     const ps = (d.anchors ?? []).map((a) => a.price);
     return {
       id: d.id, type: d.type, label: d.text?.value ?? '', anchors: d.anchors, showOn: d.showOn ?? null,
+      color: d.style?.lineColor ?? null,
       prices: ps.length > 1 ? { low: Math.min(...ps), high: Math.max(...ps) } : { price: ps[0] },
     };
   });
