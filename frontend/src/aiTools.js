@@ -38,11 +38,14 @@ function groupIds(chart) {
 }
 
 const ZONE_TONES = {
-  resistance: { lineColor: '#f87171', fillColor: 'rgba(248, 113, 113, 0.14)', textColor: '#fecaca' },
-  support: { lineColor: '#34d399', fillColor: 'rgba(52, 211, 153, 0.14)', textColor: '#a7f3d0' },
-  breakout: { lineColor: '#fbbf24', fillColor: 'rgba(251, 191, 36, 0.14)', textColor: '#fde68a' },
-  neutral: { lineColor: '#60a5fa', fillColor: 'rgba(96, 165, 250, 0.14)', textColor: '#dbeafe' },
+  resistance: { lineColor: '#f87171', fillColor: 'rgba(248, 113, 113, 0.12)', textColor: '#fecaca' },
+  support: { lineColor: '#34d399', fillColor: 'rgba(52, 211, 153, 0.12)', textColor: '#a7f3d0' },
+  breakout: { lineColor: '#fbbf24', fillColor: 'rgba(251, 191, 36, 0.12)', textColor: '#fde68a' },
+  neutral: { lineColor: '#60a5fa', fillColor: 'rgba(96, 165, 250, 0.12)', textColor: '#dbeafe' },
 };
+
+const BAND_ALIAS = { '1D': 'D', '1W': 'W', '1M': 'M' };
+const normalizeBands = (list) => list.map((k) => BAND_ALIAS[String(k)] ?? String(k));
 
 /** Pick a crisp dark-theme color tone from the drawing label (Thai or English). */
 export function inferZoneTone(label = '') {
@@ -54,11 +57,12 @@ export function inferZoneTone(label = '') {
 }
 
 /**
- * Draw a zone or horizontal level with Vela's native `text` label enabled (12px `small`, bold, high-contrast color).
- * `type: 'box'` needs two anchors `{ time, price }`; `'hline'` needs one `{ price }` (time optional).
- * `showOn` = timeframe bands (`['15']`, `['60','240']`) the drawing is limited to. Returns the serialized drawing.
- * Groups passed to `drawings.add()` are ignored by Vela, so the drawing is put into the 'ai-quant' group with
- * `drawings.setGroups()` right after it exists (other groups are kept as they are).
+ * Draw a zone or horizontal level matching Vela 0.11.4's exact DrawingText & DrawingController spec:
+ * - Native `d.text` with required `value`, `size` ('small' = 12px), `hAlign`, `vAlign` (+ `color`, `bold`, `place`, `side`).
+ * - `showOn` is applied via `chart.drawings.update()` because Vela 0.11.4's `DrawingController.add()` drops `init.showOn`.
+ * - `bringToFront()` lifts the drawing above the candlestick layer (`startZ` defaults to `price - 0.5`, which buries
+ *   box/hline text behind candles since `box` labels have no background halo stroke).
+ * - Groups passed to `drawings.add()` are ignored by Vela, so the drawing is added to 'ai-quant' via `setGroups()`.
  */
 export function addZone({ type = 'box', label, anchors, style, showOn, cell } = {}) {
   const chart = chartOf(cell);
@@ -76,21 +80,31 @@ export function addZone({ type = 'box', label, anchors, style, showOn, cell } = 
   const resolvedStyle = type === 'box'
     ? { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: tone.fillColor, ...(style ?? {}) }
     : { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...(style ?? {}) };
-  // Vela 0.11.4 native labels: `size: 'small'` = 12px; `hline` supports `place`/`side` + built-in dark halo stroke.
   const text = cleanLabel
     ? {
         value: cleanLabel,
         color: tone.textColor,
         size: 'small',
+        hAlign: type === 'hline' ? 'right' : 'center',
+        vAlign: type === 'hline' ? 'top' : 'center',
         bold: true,
         ...(type === 'hline' ? { place: 'end', side: 'above' } : {}),
       }
     : undefined;
 
   const d = chart.drawings.add(type, {
-    paneId: 'price', anchors: pts, style: resolvedStyle, ...(text ? { text } : {}), ...(showOn ? { showOn } : {}),
+    paneId: 'price',
+    anchors: pts,
+    style: resolvedStyle,
+    ...(text ? { text } : {}),
   });
   if (!d) throw new Error('addZone: the renderer could not create the drawing');
+  if (Array.isArray(showOn) && showOn.length && typeof chart.drawings.update === 'function') {
+    chart.drawings.update(d.id, { showOn: normalizeBands(showOn) });
+  }
+  if (typeof chart.drawings.bringToFront === 'function') {
+    chart.drawings.bringToFront(d.id);
+  }
   const groups = chart.drawings.groups();
   const ai = groups.find((g) => g.id === AI_GROUP_ID);
   const others = groups.filter((g) => g.id !== AI_GROUP_ID);
