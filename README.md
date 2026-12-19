@@ -1,4 +1,6 @@
-# Vela × MT5 Dashboard
+# NextBrain Chart
+
+🔗 **Live Demo:** https://chart.nextbrainth.com
 
 แดชบอร์ดกราฟ Real-time (2×2) สำหรับ `USTECm`, `US500m`, `XAUUSDm`, `EURUSDm`
 ข้อมูลจาก MetaTrader 5 → FastAPI (REST + WebSocket) → Vela (`@luxalgo/vela`, dark theme)

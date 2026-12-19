@@ -11,7 +11,7 @@ const KEY = 'vela.sourceMode';
 
 export const MODES = {
   binance: {
-    label: 'Binance (Free)',
+    label: 'Binance ฟรี',
     persist: 'vela-workspace-binance',
     symbols: ['PAXGUSDT', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
     cells: {
@@ -51,7 +51,7 @@ export function mountModeToggle(mode) {
   for (const [id, m] of Object.entries(MODES)) {
     const b = document.createElement('button');
     b.textContent = m.label;
-    b.title = id === 'binance' ? 'Free crypto/gold data straight from Binance — no backend needed' : 'MetaTrader 5 via the local backend';
+    b.title = id === 'binance' ? 'ข้อมูลคริปโต/ทองคำฟรีจาก Binance — ไม่ต้องติดตั้งอะไรเพิ่ม' : 'โหมด MetaTrader 5 (ต้องรัน backend บนเครื่องตัวเอง)';
     const on = id === mode;
     b.style.cssText = `padding:4px 10px;border:0;cursor:${on ? 'default' : 'pointer'};font:inherit;` +
       `background:${on ? '#2563eb' : 'transparent'};color:${on ? '#fff' : '#94a3b8'}`;
@@ -59,5 +59,17 @@ export function mountModeToggle(mode) {
     box.append(b);
   }
   document.body.append(box);
+
+  // Minimal feedback link, bottom-left, small and low-contrast so it never covers the charts.
+  const a = document.createElement('a');
+  a.textContent = 'แจ้งปัญหา / อัปเดต';
+  a.href = 'https://line.me/R/ti/p/@369ttuik';
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.style.cssText = 'position:fixed;left:8px;bottom:6px;z-index:60;font:11px system-ui,sans-serif;' +
+    'color:#64748b;text-decoration:none;opacity:.8;padding:2px 4px;border-radius:4px;background:rgba(15,19,28,.6)';
+  a.onmouseenter = () => { a.style.color = '#cbd5e1'; a.style.opacity = '1'; };
+  a.onmouseleave = () => { a.style.color = '#64748b'; a.style.opacity = '.8'; };
+  document.body.append(a);
   return box;
 }
