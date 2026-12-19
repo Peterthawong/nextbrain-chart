@@ -247,7 +247,31 @@ function buildSystemPrompt(ctx) {
     '- ตอบเป็นภาษาไทย สั้นกระชับไม่เกิน 2 บรรทัด',
     '- ระบุตัวเลขจริงจากแท่งเทียน และถ้าเสนอ watch ให้บอกให้ผู้ใช้กด "Start watching" บนการ์ด',
     '- หากผู้ใช้สั่งแค่ล้างโซน ให้เรียก clearAiDrawings() แล้วสรุปสั้นๆ 1-2 บรรทัดโดยไม่ต้องเรียก getCandles() เว้นแต่จำเป็น',
+    '- บรรทัดสุดท้ายของทุกคำตอบ ให้แนบคำถามแนะนำต่อยอด 3 ข้อที่อิงจากบริบท/ราคา/โซนที่เพิ่งวิเคราะห์ (ภาษาไทยสั้นกระชับไม่เกิน 28 ตัวอักษรต่อปุ่ม) ในรูปแบบ:',
+    '  [[SUGGESTIONS: คำถามสั้น1 | คำถามสั้น2 | คำถามสั้น3]]',
   ].join('\n');
+}
+
+/** Extract `[[SUGGESTIONS: a | b | c]]` from the model's final reply and strip the tag from display text. */
+export function parseSuggestions(rawText) {
+  const input = String(rawText ?? '');
+  const re = /\[\[\s*SUGGESTIONS\s*:\s*([\s\S]*?)\s*\]\]/gi;
+  const collected = [];
+  let match;
+  while ((match = re.exec(input)) !== null) {
+    const items = match[1].split('|').map((s) => s.replace(/^["'•\-\s]+|["'\s]+$/g, '').trim()).filter(Boolean);
+    collected.push(...items);
+  }
+  const seen = new Set();
+  const suggestions = [];
+  for (const item of collected) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    suggestions.push(item.length > 36 ? item.slice(0, 35).trimEnd() + '…' : item);
+    if (suggestions.length >= 3) break;
+  }
+  const text = input.replace(re, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { text, suggestions };
 }
 
 function summarizeError(status, payload, rawText) {
@@ -627,7 +651,7 @@ export async function runQuantAgent({ userMessage, history = [], chartInfo, conf
   const startedAt = performance.now();
 
   const runner = def.kind === 'gemini' ? runGeminiLoop : def.kind === 'anthropic' ? runAnthropicLoop : runOpenAiLoop;
-  const text = await runner({
+  const rawText = await runner({
     provider,
     apiKey,
     model,
@@ -642,11 +666,17 @@ export async function runQuantAgent({ userMessage, history = [], chartInfo, conf
     timeoutMs,
   });
 
+  const { text, suggestions } = parseSuggestions(rawText);
+  let remainingDrawings = 0;
+  try { remainingDrawings = listAiDrawings().length; } catch { /* workspace not ready */ }
+
   const elapsedMs = performance.now() - startedAt;
   return {
     text,
+    suggestions,
     elapsedMs,
     zonesAdded: state.zonesAdded,
     watchesProposed: state.watchesProposed,
+    aiDrawingCount: remainingDrawings,
   };
 }

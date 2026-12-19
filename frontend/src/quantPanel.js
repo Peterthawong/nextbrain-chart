@@ -6,6 +6,7 @@
  *   - "✨ Quant" toggle button matching existing bottom-right controls
  */
 import { PROVIDERS, loadQuantConfig, saveQuantConfig, runQuantAgent } from './quantAgent.js';
+import { listAiDrawings } from './aiTools.js';
 import { parseSymbol } from './marketData.js';
 
 const css = `
@@ -168,10 +169,11 @@ function buildOhlcTable(candles) {
   return tbl;
 }
 
+const CLEAR_CHIP = 'ล้างโซน AI ทั้งหมดบนกราฟนี้';
 const QUICK_PROMPTS = [
   'หาแนวรับ-แนวต้านแล้ววาดโซน พร้อมเสนอเฝ้าดู',
   'วิเคราะห์แท่งเทียนล่าสุด 15m สั้นๆ',
-  'ล้างโซน AI ทั้งหมดบนกราฟนี้',
+  CLEAR_CHIP,
 ];
 
 export function mountQuantPanel(ws) {
@@ -311,15 +313,31 @@ export function mountQuantPanel(ws) {
   };
   renderEmpty();
 
-  // ---- Quick prompts
-  const chips = el('div', { className: 'nbq-chips' },
-    ...QUICK_PROMPTS.map((q) => el('button', {
-      className: 'nbq-chip',
-      type: 'button',
-      textContent: q,
-      onclick: () => { input.value = q; autoResize(); sendMessage(); },
-    })),
-  );
+  // ---- Quick prompts (dynamic after each reply; defaults before chat starts)
+  const chips = el('div', { className: 'nbq-chips' });
+  let lastSuggestions = null;
+
+  const hasAiDrawings = () => {
+    try { return listAiDrawings().length > 0; } catch { return false; }
+  };
+
+  function renderChips(dynamicList = null, drawingCount = null) {
+    lastSuggestions = Array.isArray(dynamicList) && dynamicList.length ? dynamicList : null;
+    const base = lastSuggestions ? [...lastSuggestions] : [...QUICK_PROMPTS];
+    const hasZones = drawingCount != null ? drawingCount > 0 : hasAiDrawings();
+    if (lastSuggestions && hasZones && !base.some((q) => q.includes('ล้างโซน'))) {
+      base.push(CLEAR_CHIP);
+    }
+    chips.replaceChildren(
+      ...base.map((q) => el('button', {
+        className: 'nbq-chip',
+        type: 'button',
+        textContent: q,
+        onclick: () => { input.value = q; autoResize(); sendMessage(); },
+      })),
+    );
+  }
+  renderChips();
 
   // ---- Composer
   const input = el('textarea', { className: 'nbq-input', rows: 1, placeholder: 'สั่งวิเคราะห์กราฟ เช่น ตีโซนรับ 15m...' });
@@ -366,6 +384,7 @@ export function mountQuantPanel(ws) {
   clearBtn.onclick = () => {
     if (running) abortCtrl?.abort();
     history.length = 0;
+    renderChips(null);
     renderEmpty();
   };
 
@@ -527,6 +546,7 @@ export function mountQuantPanel(ws) {
       });
       history.push({ role: 'assistant', text: res.text });
       ui.finish(res);
+      renderChips(res.suggestions, res.aiDrawingCount);
     } catch (err) {
       const aborted = err?.name === 'AbortError';
       if (!aborted) history.pop(); // don't keep failed turn as completed history
