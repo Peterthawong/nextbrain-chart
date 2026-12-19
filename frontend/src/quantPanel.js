@@ -60,6 +60,10 @@ const css = `
 .nbq-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 8px}
 .nbq-chip{padding:4px 8px;border-radius:999px;font:11px system-ui,sans-serif;background:#151c2c;border:1px solid #2a3142;color:#cbd5e1;cursor:pointer}
 .nbq-chip:hover{border-color:#3b82f6;color:#fff}
+.nbq-presets{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:7px 12px;border-top:1px solid #1e2536;background:#0d111a}
+.nbq-presets-label{font-size:10px;font-weight:700;letter-spacing:.04em;color:#60a5fa;text-transform:uppercase;margin-right:1px}
+.nbq-preset{padding:3px 8px;border-radius:5px;font:10.5px system-ui,sans-serif;background:#101c31;border:1px solid #2b4a78;color:#bfdbfe;cursor:pointer}
+.nbq-preset:hover{border-color:#60a5fa;background:#172554;color:#fff}
 
 .nbq-msg{display:flex;flex-direction:column;gap:5px}
 .nbq-msg.user{align-items:flex-end}
@@ -174,6 +178,28 @@ const QUICK_PROMPTS = [
   'หาแนวรับ-แนวต้านแล้ววาดโซน พร้อมเสนอเฝ้าดู',
   'วิเคราะห์แท่งเทียนล่าสุด 15m สั้นๆ',
   CLEAR_CHIP,
+];
+const ICT_PRESETS = [
+  {
+    label: 'Liquidity Sweep',
+    prompt: 'สแกน Liquidity Sweep (BSL/SSL) ล่าสุดจากแท่งเทียนจริง แล้ววาดด้วย addZone พร้อมป้ายสั้นๆ',
+  },
+  {
+    label: 'EQH/EQL',
+    prompt: 'สแกนหา EQH/EQL ล่าสุดจากแท่งเทียนจริง แล้ววาดด้วย addZone พร้อมป้ายสั้นๆ',
+  },
+  {
+    label: 'FVG',
+    prompt: 'สแกนหา Fair Value Gap (FVG) ล่าสุดจากแท่งเทียนจริง แล้ววาดโซนด้วย addZone พร้อมป้ายสั้นๆ',
+  },
+  {
+    label: 'OB',
+    prompt: 'สแกนหา Order Block (OB) ล่าสุดจากแท่งเทียนจริง แล้ววาดโซนด้วย addZone พร้อมป้ายสั้นๆ',
+  },
+  {
+    label: 'Opening Range',
+    prompt: 'วาดกรอบ Opening Range 09:30–09:45 ET (21:30–21:45 น. เวลาไทย) จากแท่งเทียนจริงด้วย addZone พร้อมป้ายสั้นๆ',
+  },
 ];
 
 export function mountQuantPanel(ws) {
@@ -344,7 +370,23 @@ export function mountQuantPanel(ws) {
   const sendBtn = el('button', { className: 'nbq-send', type: 'button', textContent: 'ส่ง' });
   const footer = el('div', { className: 'nbq-foot' }, el('div', { className: 'nbq-compose' }, input, sendBtn));
 
-  const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' }, header, cfgBox, msgs, chips, footer);
+  // ---- ICT/SMC preset shortcuts (one-click prompts, always available above quick replies)
+  const presets = el('div', { className: 'nbq-presets' });
+  const renderPresets = () => {
+    presets.replaceChildren(
+      el('span', { className: 'nbq-presets-label', textContent: 'ICT/SMC' }),
+      ...ICT_PRESETS.map((p) => el('button', {
+        className: 'nbq-preset',
+        type: 'button',
+        textContent: p.label,
+        title: p.prompt,
+        onclick: () => { input.value = p.prompt; autoResize(); sendMessage(); },
+      })),
+    );
+  };
+  renderPresets();
+
+  const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' }, header, cfgBox, msgs, presets, chips, footer);
 
   const autoResize = () => {
     input.style.height = 'auto';

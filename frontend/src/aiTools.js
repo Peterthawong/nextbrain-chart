@@ -42,6 +42,18 @@ const ZONE_TONES = {
   support: { lineColor: '#34d399', fillColor: 'rgba(52, 211, 153, 0.12)', textColor: '#a7f3d0' },
   breakout: { lineColor: '#fbbf24', fillColor: 'rgba(251, 191, 36, 0.12)', textColor: '#fde68a' },
   neutral: { lineColor: '#60a5fa', fillColor: 'rgba(96, 165, 250, 0.12)', textColor: '#dbeafe' },
+  // ICT/SMC preset tones (one distinct color per setup)
+  bsl: { lineColor: '#f472b6', fillColor: 'rgba(244, 114, 182, 0.12)', textColor: '#fbcfe8' },
+  ssl: { lineColor: '#22d3ee', fillColor: 'rgba(34, 211, 238, 0.12)', textColor: '#a5f3fc' },
+  eqh: { lineColor: '#fb923c', fillColor: 'rgba(251, 146, 60, 0.12)', textColor: '#fed7aa' },
+  eql: { lineColor: '#a3e635', fillColor: 'rgba(163, 230, 53, 0.12)', textColor: '#d9f99d' },
+  fvg: { lineColor: '#c084fc', fillColor: 'rgba(192, 132, 252, 0.12)', textColor: '#e9d5ff' },
+  fvgBull: { lineColor: '#2dd4bf', fillColor: 'rgba(45, 212, 191, 0.14)', textColor: '#ccfbf1' },
+  fvgBear: { lineColor: '#e879f9', fillColor: 'rgba(232, 121, 249, 0.12)', textColor: '#f5d0fe' },
+  ob: { lineColor: '#f59e0b', fillColor: 'rgba(245, 158, 11, 0.12)', textColor: '#fde68a' },
+  obBull: { lineColor: '#818cf8', fillColor: 'rgba(129, 140, 248, 0.14)', textColor: '#e0e7ff' },
+  obBear: { lineColor: '#fb7185', fillColor: 'rgba(251, 113, 133, 0.12)', textColor: '#fecdd3' },
+  openingRange: { lineColor: '#facc15', fillColor: 'rgba(250, 204, 21, 0.10)', textColor: '#fef08a' },
 };
 
 const BAND_ALIAS = { '1D': 'D', '1W': 'W', '1M': 'M' };
@@ -50,6 +62,21 @@ const normalizeBands = (list) => list.map((k) => BAND_ALIAS[String(k)] ?? String
 /** Pick a crisp dark-theme color tone from the drawing label (Thai or English). */
 export function inferZoneTone(label = '') {
   const s = String(label).toLowerCase();
+  const bull = /bull|บูล|\bbuy\b|long|รับ|ขึ้น/.test(s);
+  const bear = /bear|แบร์|\bsell\b|short|ขาย|ลง/.test(s);
+
+  // ICT/SMC labels are checked first so their exact setup colors are not swallowed by generic S/R keywords.
+  if (/\bor\b|\borb\b|opening.?range|กรอบเปิด|ช่วงเปิด/.test(s)) return ZONE_TONES.openingRange;
+  if (/\beqh\b|equal.?high|ไฮเท่ากัน/.test(s)) return ZONE_TONES.eqh;
+  if (/\beql\b|equal.?low|โลว์เท่ากัน/.test(s)) return ZONE_TONES.eql;
+  if (/\bssl\b|sell.?side|sweep.*(low|ล่าง|โลว์)|liq.*(low|ล่าง|โลว์)|สวีป.*(low|ล่าง|โลว์)/.test(s)) return ZONE_TONES.ssl;
+  if (/\bbsl\b|buy.?side|sweep.*(high|บน|ไฮ)|liq.*(high|บน|ไฮ)|สวีป.*(high|บน|ไฮ)/.test(s)) return ZONE_TONES.bsl;
+  if (/\bfvg\b|fair.?value|imbalance|ช่องว่างราคา|อิมบาลานซ์/.test(s)) {
+    return bull ? ZONE_TONES.fvgBull : bear ? ZONE_TONES.fvgBear : ZONE_TONES.fvg;
+  }
+  if (/\bob\b|order.?block|ออเดอร์บล็อก|โซนคำสั่ง/.test(s)) {
+    return bull ? ZONE_TONES.obBull : bear ? ZONE_TONES.obBear : ZONE_TONES.ob;
+  }
   if (/ต้าน|resist|supply|sell|short|\bres\b/.test(s)) return ZONE_TONES.resistance;
   if (/รับ|support|demand|buy|long|\bsup\b/.test(s)) return ZONE_TONES.support;
   if (/เบรก|break|trigger|pivot|เฝ้า|watch|target|\btp\b|จุดตัด/.test(s)) return ZONE_TONES.breakout;
