@@ -1,4 +1,5 @@
 import { VelaWorkspace } from '@luxalgo/vela/workspace';
+import { HyperliquidProvider } from '@luxalgo/vela/providers/hyperliquid';
 import { registerLocale } from '@luxalgo/vela/plugin';
 import th from '@luxalgo/vela/locales/th';
 import { MODES, getMode, mountModeToggle } from './sourceMode.js';
@@ -7,6 +8,7 @@ import { attachAlertsPanel } from './alertsPanel.js';
 import { attachDrawingsPerSymbol } from './drawingsPerSymbol.js';
 import { initAiTools } from './aiTools.js';
 import { mountWatchProposalCard } from './watchProposalCard.js';
+import { mountQuantPanel } from './quantPanel.js';
 import { installAiToolsDemo } from './aiToolsDemo.js';
 
 registerLocale(th); // Thai UI (menus, drawing tools, settings); our own strings are written in Thai directly
@@ -14,6 +16,9 @@ registerLocale(th); // Thai UI (menus, drawing tools, settings); our own strings
 // Data source: "binance" (default, free, no backend) or "mt5" (local FastAPI bridge). See sourceMode.js.
 const mode = getMode();
 const cfg = MODES[mode];
+const providers = mode === 'binance'
+  ? { ...cfg.providers(), hyperliquid: () => new HyperliquidProvider() }
+  : cfg.providers();
 
 // 2x2 monitor. Symbols carry the provider prefix so they route straight to it.
 const ws = new VelaWorkspace('#app', {
@@ -23,7 +28,7 @@ const ws = new VelaWorkspace('#app', {
   locale: 'th',
   live: true,
   cells: cfg.cells,
-  providers: cfg.providers(),
+  providers,
   sync: { crosshair: true },
   persist: cfg.persist, // one saved workspace per mode
 });
@@ -31,8 +36,9 @@ const ws = new VelaWorkspace('#app', {
 attachDrawingsPerSymbol(ws); // drawings per symbol, localStorage only (works in both modes)
 if (mode === 'mt5') attachMarksOverlay(ws); // bot trades / sweeps come from the MT5 backend; skipped without it
 const alerts = attachAlertsPanel(ws, { local: mode === 'binance', symbols: cfg.symbols }); // binance: browser-side alerts
-initAiTools(ws); // AI chart tools (V.2 step 1; no LLM wired yet)
+initAiTools(ws); // AI chart tools (V.2 step 1)
 mountWatchProposalCard({ create: alerts.create });
+mountQuantPanel(ws); // NextBrain Quant AI sidebar (V.2 step 2; BYOK in localStorage)
 installAiToolsDemo(ws); // window.__testAiTools() - temporary
 mountModeToggle(mode);
 

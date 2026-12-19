@@ -9,7 +9,9 @@ const COND = {
   close_above: 'แท่งปิดเหนือ', close_below: 'แท่งปิดต่ำกว่า',
 };
 const css = `
-.wp-stack{position:fixed;right:12px;bottom:116px;z-index:65;display:flex;flex-direction:column;gap:8px;width:270px;font:12px system-ui,sans-serif}
+.wp-stack{position:fixed;left:56px;bottom:80px;z-index:65;display:flex;flex-direction:column;gap:8px;width:280px;font:12px system-ui,sans-serif;transition:left .18s ease}
+body.nbq-open .wp-stack{left:356px}
+@media (max-width:720px){.wp-stack,body.nbq-open .wp-stack{left:12px;right:12px;bottom:84px;width:auto}}
 .wp-card{padding:10px;color:#cbd5e1;background:#0f131c;border:1px solid #2a3142;border-left:3px solid #2563eb;border-radius:8px;box-shadow:0 4px 16px #0008}
 .wp-card h5{margin:0 0 4px;font-size:12px;color:#e2e8f0}
 .wp-card .wp-line{margin:2px 0}

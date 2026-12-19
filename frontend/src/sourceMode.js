@@ -60,17 +60,24 @@ export function mountModeToggle(mode) {
   }
   document.body.append(box);
 
-  // Minimal feedback link, bottom-left, small and low-contrast so it never covers the charts.
+  // Minimal feedback link placed cleanly above Vela's bottom range bar (1D 7D 1M ... ทั้งหมด)
+  // and clear of the left drawing toolbar, shifting automatically when the Quant sidebar opens.
+  if (!document.getElementById('nbc-feedback-css')) {
+    document.head.append(Object.assign(document.createElement('style'), {
+      id: 'nbc-feedback-css',
+      textContent: `
+.nbc-feedback{position:fixed;left:56px;bottom:46px;z-index:60;font:11px system-ui,sans-serif;color:#64748b;text-decoration:none;opacity:.85;padding:2px 6px;border-radius:4px;background:rgba(15,19,28,.75);border:1px solid rgba(42,49,66,.5);transition:left .18s ease,color .15s,opacity .15s}
+.nbc-feedback:hover{color:#cbd5e1;opacity:1}
+@media (min-width:960px){body.nbq-open .nbc-feedback{left:356px}}
+@media (max-width:720px){.nbc-feedback{left:12px;bottom:46px}}
+`,
+    }));
+  }
   const a = document.createElement('a');
+  a.className = 'nbc-feedback';
   a.textContent = 'ส่งความคิดเห็น / แจ้งปัญหา';
   a.href = 'mailto:contact@nextbrainth.com?subject=Feedback%20-%20NextBrain%20Chart';
   a.title = 'contact@nextbrainth.com';
-  // Sits in the bottom bar to the right of Vela's range chips (1D 7D ... ทั้งหมด); on narrow screens it rises above the bar.
-  const wide = window.innerWidth >= 800;
-  a.style.cssText = `position:fixed;left:${wide ? 390 : 8}px;bottom:${wide ? 8 : 46}px;z-index:60;font:11px system-ui,sans-serif;` +
-    'color:#64748b;text-decoration:none;opacity:.8;padding:2px 4px;border-radius:4px;background:rgba(15,19,28,.6)';
-  a.onmouseenter = () => { a.style.color = '#cbd5e1'; a.style.opacity = '1'; };
-  a.onmouseleave = () => { a.style.color = '#64748b'; a.style.opacity = '.8'; };
   document.body.append(a);
   return box;
 }
