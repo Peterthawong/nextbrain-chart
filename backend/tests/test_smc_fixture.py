@@ -1,7 +1,7 @@
 """The browser has its own copy of the engine; the fixture is what keeps the two the same."""
 import json
 
-from backend.scripts import smc_fixture
+from scripts import smc_fixture
 
 
 def test_fixture_is_what_the_engine_answers_today():
