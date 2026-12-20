@@ -58,7 +58,7 @@ DATABASE_URL=postgresql://... python scripts/db_report.py
 ```
 
 4. ยอดต้องตรงกับ `report-before.json` และ `paid_without_credits`, `credits_without_payment`, `refunds_without_deduction`, `overspent_purchases` ต้องเป็น 0 ถ้า `unfinished_jobs` ไม่ใช่ 0 ระบบจะคืนเครดิตของงานเหล่านั้นให้เองหลังเปิด backend
-5. ตรวจรายการที่จ่ายหลังเวลาสำรองกับหน้า Omise ก่อน เพราะไฟล์สำรองไม่มีรายการเหล่านั้น การให้ Omise ส่ง webhook ซ้ำไม่ช่วย เพราะหา order ไม่เจอ ต้องรอ reconcile ใน PR 8 จึงยังห้ามเปิดรับเงินก่อน PR 8
+5. ตรวจรายการที่จ่ายหลังเวลาสำรองกับหน้า Omise ก่อน เพราะไฟล์สำรองไม่มีรายการเหล่านั้น การให้ Omise ส่ง webhook ซ้ำไม่ช่วย เพราะหา order ไม่เจอ ให้รัน `scripts/payments.py reconcile --days N --apply` โดย N มากกว่าจำนวนวันนับจากเวลาสำรอง ระบบจะสร้าง order ที่หายและให้เครดิตโดยไม่ซ้ำ (ดู [PAYMENTS.md](PAYMENTS.md))
 6. เปลี่ยน `DATABASE_URL` เปิด backend ตรวจ `/ready` แล้วจึงเปิดเติมเงิน
 
 เมื่อมีรายการจริงใน PostgreSQL แล้ว ห้ามย้อนกลับไปใช้ SQLite

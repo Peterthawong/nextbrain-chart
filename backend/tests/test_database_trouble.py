@@ -11,9 +11,9 @@ import db as store
 import httpx
 import main
 import pytest
-from conftest import balance, signed_in, uid
+from conftest import balance, charge_of, signed_in, uid
 
-TABLES = "ai_cache, credit_ledger, payment_orders, sessions, usage_counters, users"
+TABLES = "ai_cache, credit_ledger, payment_issues, payment_orders, sessions, usage_counters, users"
 
 
 @pytest.fixture
@@ -107,11 +107,12 @@ def test_failed_refund_is_done_later(explain, llm, buy, db, monkeypatch):
 
 def test_webhook_fails_while_locked_and_works_when_omise_sends_it_again(client, omise, webhook, db):
     order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
-    omise.pay(order["charge_id"])
+    charge_id = charge_of(order)
+    omise.pay(charge_id)
     db.on()
-    assert webhook(order["charge_id"]).status_code == 503
+    assert webhook(charge_id).status_code == 503
     db.off()
-    assert webhook(order["charge_id"]).json()["credited"] is True
+    assert webhook(charge_id).json()["credited"] is True
     assert balance("buyer") == 60
 
 

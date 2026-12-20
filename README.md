@@ -81,6 +81,7 @@ uvicorn backend.main:app --reload --port 8000
 - `GET /health` → `{"status":"ok"}` เมื่อโปรแกรมทำงาน, `GET /ready` → ตอบ 503 เมื่อฐานข้อมูลใช้ไม่ได้
 - การเข้าสู่ระบบด้วย Google และสิทธิ์ admin: ดู [docs/LOGIN.md](docs/LOGIN.md)
 - โควตาฟรีและการจำกัดการใช้งาน: ดู [docs/LIMITS.md](docs/LIMITS.md)
+- การจ่ายเงิน การตามรายการที่หาย และการคืนเงิน: ดู [docs/PAYMENTS.md](docs/PAYMENTS.md)
 - เครดิต การหัก การคืน และการปรับด้วยมือ: ดู [docs/CREDITS.md](docs/CREDITS.md)
 - ฐานข้อมูล, การสำรอง และการกู้คืน: ดู [docs/DATABASE.md](docs/DATABASE.md)
 - ปิดเป็นค่าเริ่มต้น เปิดด้วยค่า `true` ใน env ของ backend: `BILLING_CHECKOUT_ENABLED` (สร้างรายการเติมเงิน), `API_DOCS_ENABLED` (`/docs`, `/redoc`, `/openapi.json`)

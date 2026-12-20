@@ -3,7 +3,9 @@
  * Credits belong to a signed-in account (session.js).
  * - GET  /api/billing/balance
  * - POST /api/billing/create-promptpay
- * Modal shows PromptPay QR and polls balance every 4 seconds until credits increase.
+ * - GET  /api/billing/orders/:id
+ * The modal shows the PromptPay QR and asks every 4 seconds how that order stands. Credits that arrive in
+ * any other way do not count as this payment.
  */
 import { getBackendUrl } from './freeQuota.js';
 import { getSession, sessionFetch } from './session.js';
@@ -56,6 +58,30 @@ export async function createPromptPayOrder({ signal, fetchImpl = fetch } = {}) {
   return payload;
 }
 
+/** How one order stands: { status, balance, ... }, or null when we cannot tell right now. */
+export async function fetchOrder(orderId, { signal, fetchImpl = fetch } = {}) {
+  try {
+    const res = await sessionFetch(`${getBackendUrl()}/api/billing/orders/${encodeURIComponent(orderId)}`, {
+      headers: { Accept: 'application/json' },
+      signal,
+    }, fetchImpl);
+    const order = res.ok ? await readJson(res) : null;
+    return order?.order_id === orderId && order.status ? order : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The QR picture decides where the money goes, so only Omise may supply it. */
+export function safeQrUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /(^|\.)omise\.co$/.test(url.hostname) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 const CSS = `
 .nbc-credit-overlay{position:fixed;inset:0;z-index:130;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,16,.76);backdrop-filter:blur(2px)}
 .nbc-credit-overlay.open{display:flex}
@@ -84,9 +110,9 @@ const CSS = `
 
 /**
  * Open the PromptPay top-up modal.
- * @param {{ currentBalance?: number, onBalanceChange?: (balance:number)=>void, onPaid?: (balance:number)=>void }} opts
+ * @param {{ onPaid?: (order: { credits: number, balance: number }) => void }} opts
  */
-export function openPromptPayModal({ currentBalance = 0, onBalanceChange, onPaid } = {}) {
+export function openPromptPayModal({ onPaid } = {}) {
   if (!document.getElementById('nbc-credit-css')) {
     document.head.append(Object.assign(document.createElement('style'), { id: 'nbc-credit-css', textContent: CSS }));
   }
@@ -97,10 +123,10 @@ export function openPromptPayModal({ currentBalance = 0, onBalanceChange, onPaid
     return node;
   };
 
-  const overlay = make('div', { className: 'nbc-credit-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'เติมเครดิต PromptPay' });
+  const overlay = make('div', { className: 'nbc-credit-overlay', role: 'dialog', ariaModal: 'true', ariaLabel: 'เติมเครดิต PromptPay' });
   const modal = make('div', { className: 'nbc-credit-modal' });
   const title = make('h3', { textContent: 'เติมเครดิต PromptPay' });
-  const closeBtn = make('button', { className: 'nbc-credit-close', type: 'button', textContent: '×', title: 'ปิด', 'aria-label': 'ปิดหน้าต่างเติมเครดิต' });
+  const closeBtn = make('button', { className: 'nbc-credit-close', type: 'button', textContent: '×', title: 'ปิด', ariaLabel: 'ปิดหน้าต่างเติมเครดิต' });
   const head = make('div', { className: 'nbc-credit-head' }, title, closeBtn);
   const plan = make('div', { className: 'nbc-credit-plan', textContent: TOPUP_PLAN_TEXT });
   const uidWrap = make('div', { className: 'nbc-credit-uid' }, createUserIdRow({ label: 'รหัสผู้ใช้ (user_id):' }));
@@ -108,7 +134,7 @@ export function openPromptPayModal({ currentBalance = 0, onBalanceChange, onPaid
   const qrImg = make('img', { className: 'nbc-credit-qr', alt: 'PromptPay QR Code' });
   const qrWrap = make('div', { className: 'nbc-credit-qrwrap' }, loading, qrImg);
   const meta = make('div', { className: 'nbc-credit-meta' });
-  const status = make('div', { className: 'nbc-credit-status', textContent: 'รอการชำระเงิน — ระบบตรวจสอบเครดิตอัตโนมัติทุก 4 วินาที' });
+  const status = make('div', { className: 'nbc-credit-status', role: 'status' });
   const legal = make('div', { className: 'nbc-credit-legal' },
     make('a', { href: '/terms', target: '_blank', rel: 'noopener', textContent: 'ข้อตกลงการใช้บริการ' }),
     make('span', { textContent: '·' }),
@@ -117,14 +143,14 @@ export function openPromptPayModal({ currentBalance = 0, onBalanceChange, onPaid
     make('a', { href: 'mailto:contact@nextbrainth.com', textContent: 'ติดต่อ support' }),
   );
   const closeFooterBtn = make('button', { type: 'button', textContent: 'ปิด' });
-  const btns = make('div', { className: 'nbc-credit-btns' }, closeFooterBtn);
+  const retryBtn = make('button', { type: 'button', textContent: 'สร้าง QR ใหม่', hidden: true });
+  const btns = make('div', { className: 'nbc-credit-btns' }, retryBtn, closeFooterBtn);
   modal.append(head, plan, uidWrap, qrWrap, meta, status, legal, btns);
   overlay.append(modal);
 
   let closed = false;
   let pollTimer = null;
   let polling = false;
-  let baseline = Number.isFinite(Number(currentBalance)) ? Number(currentBalance) : 0;
   const ctrl = new AbortController();
 
   function stopPolling() {
@@ -149,24 +175,65 @@ export function openPromptPayModal({ currentBalance = 0, onBalanceChange, onPaid
     status.className = `nbc-credit-status ${cls}`.trim();
   }
 
-  async function checkBalance() {
+  function stop(text, { retry = true } = {}) {
+    stopPolling();
+    qrImg.classList.remove('show');
+    qrImg.removeAttribute('src');
+    loading.style.display = '';
+    loading.textContent = text;
+    setStatus('');
+    retryBtn.hidden = !retry;
+  }
+
+  async function checkOrder(orderId) {
     if (closed || polling) return;
     polling = true;
     try {
-      const res = await fetchCreditBalance();
-      if (closed || !res) return;
-      if (typeof res.balance === 'number') onBalanceChange?.(res.balance);
-      if (res.balance > baseline) {
-        stopPolling();
-        setStatus(`ชำระเงินสำเร็จ! เครดิตคงเหลือ ${res.balance} เครดิต`, 'ok');
-        onPaid?.(res.balance);
+      const order = await fetchOrder(orderId, { signal: ctrl.signal });
+      if (closed || !order) return;
+      if (order.status === 'paid') {
         close();
+        onPaid?.(order);
+      } else if (order.status !== 'pending' || !order.qr_image_url) { // closed, or its time is over
+        stop('QR นี้หมดอายุหรือใช้ไม่ได้แล้ว หากจ่ายเงินไปแล้วไม่ต้องจ่ายซ้ำ เครดิตจะเข้าเองเมื่อได้รับยืนยัน');
       }
     } finally {
       polling = false;
     }
   }
 
+  async function start() {
+    retryBtn.hidden = true;
+    loading.style.display = '';
+    loading.textContent = 'กำลังสร้าง QR Code PromptPay...';
+    setStatus('');
+    meta.replaceChildren();
+    try {
+      const order = await createPromptPayOrder({ signal: ctrl.signal });
+      if (closed) return;
+      const qrUrl = safeQrUrl(order.qr_image_url);
+      if (!qrUrl) { stop('ไม่ได้รับ QR Code ที่ถูกต้อง กรุณาลองใหม่'); return; }
+      loading.style.display = 'none';
+      qrImg.src = qrUrl;
+      qrImg.classList.add('show');
+      const expires = new Date(order.expires_at);
+      const expiryText = Number.isFinite(expires.getTime())
+        ? expires.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '-';
+      meta.replaceChildren(
+        make('div', { textContent: `รายการ: ${order.order_id}` }),
+        make('div', { textContent: `ยอดชำระ: ${order.amount_thb} บาท · รับ ${order.credits} เครดิต` }),
+        make('div', { textContent: `จ่ายภายใน: ${expiryText} น.` }),
+      );
+      setStatus('สแกน QR ด้วยแอปธนาคาร เครดิตจะเข้าเองหลังจ่าย ปิดหน้านี้ได้โดยไม่กระทบการจ่ายเงิน');
+      pollTimer = setInterval(() => checkOrder(order.order_id), BILLING_POLL_MS);
+    } catch (err) {
+      if (closed || err?.name === 'AbortError') return;
+      stop(err?.message || 'สร้าง QR Code ไม่สำเร็จ');
+    }
+  }
+
+  retryBtn.onclick = start;
+  qrImg.onerror = () => { if (qrImg.getAttribute('src')) stop('โหลดรูป QR ไม่ได้ กรุณาลองใหม่'); };
   closeBtn.onclick = close;
   closeFooterBtn.onclick = close;
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
@@ -174,48 +241,7 @@ export function openPromptPayModal({ currentBalance = 0, onBalanceChange, onPaid
   document.body.append(overlay);
   overlay.classList.add('open');
 
-  (async () => {
-    try {
-      // Refresh baseline first so an already existing balance is not mistaken for a new payment.
-      const initial = await fetchCreditBalance({ signal: ctrl.signal });
-      if (closed) return;
-      if (initial) {
-        baseline = initial.balance;
-        onBalanceChange?.(initial.balance);
-      }
-      const order = await createPromptPayOrder({ signal: ctrl.signal });
-      if (closed) return;
-      const qrUrl = order.qr_image_url
-        || order.scannable_code?.image?.download_uri
-        || order.scannable_code?.image?.uri
-        || '';
-      loading.style.display = qrUrl ? 'none' : '';
-      if (qrUrl) {
-        qrImg.src = qrUrl;
-        qrImg.classList.add('show');
-      } else {
-        loading.textContent = 'ไม่ได้รับ QR Code จาก Omise — กรุณาลองใหม่';
-        setStatus('สร้าง QR Code ไม่สำเร็จ', 'err');
-        return;
-      }
-      const expires = order.expires_at ? new Date(order.expires_at) : null;
-      const expiryText = expires && Number.isFinite(expires.getTime()) ? expires.toLocaleString('th-TH') : '-';
-      meta.replaceChildren(
-        make('div', { textContent: `รายการ: ${order.order_id || '-'}` }),
-        make('div', { textContent: `ยอดชำระ: ${order.amount_thb ?? 99} บาท · รับ ${order.credits ?? 60} เครดิต` }),
-        make('div', { textContent: `หมดอายุ QR: ${expiryText}` }),
-      );
-      setStatus('รอการชำระเงิน — สแกน QR ด้วยแอปธนาคาร ระบบตรวจสอบเครดิตอัตโนมัติทุก 4 วินาที');
-      pollTimer = setInterval(checkBalance, BILLING_POLL_MS);
-      // Check once shortly after creating the order in case of very fast confirmation.
-      setTimeout(checkBalance, 1500);
-    } catch (err) {
-      if (closed) return;
-      if (err?.name === 'AbortError') return;
-      loading.textContent = err?.message || 'สร้าง QR Code ไม่สำเร็จ';
-      setStatus(err?.message || 'สร้าง QR Code ไม่สำเร็จ', 'err');
-    }
-  })();
+  void start();
 
   return { close };
 }

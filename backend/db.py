@@ -61,6 +61,13 @@ CREATE TABLE IF NOT EXISTS payment_orders (
     created_at REAL NOT NULL,
     paid_at REAL
 );
+CREATE TABLE IF NOT EXISTS payment_issues (
+    issue_key TEXT PRIMARY KEY,
+    detail TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    resolved_at REAL,
+    note TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(user_id);
 CREATE TABLE IF NOT EXISTS credit_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,6 +109,17 @@ CREATE TABLE IF NOT EXISTS ai_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_jobs_pending ON ai_jobs(user_id, cache_key) WHERE status = 'pending';
 """
+
+# Columns added later, for development databases that already exist.
+_SQLITE_COLUMNS = [
+    "payment_orders ADD COLUMN qr_image_url TEXT",
+    "payment_orders ADD COLUMN checked_at REAL NOT NULL DEFAULT 0",
+    "payment_orders ADD COLUMN refund_satang INTEGER",
+    "payment_orders ADD COLUMN refund_note TEXT",
+    "payment_orders ADD COLUMN refund_started_at REAL",
+    "payment_orders ADD COLUMN refund_ref TEXT",
+    "payment_orders ADD COLUMN refunded_at REAL",
+]
 
 # Applied in order, once each. Never edit an entry that has reached a real database: add a new one.
 # COLLATE "C" keeps ISO dates comparing byte by byte, as SQLite does.
@@ -192,6 +210,24 @@ POSTGRES_MIGRATIONS: list[str] = [
     CREATE UNIQUE INDEX idx_ai_jobs_pending ON ai_jobs(user_id, cache_key) WHERE status = 'pending';
     CREATE INDEX idx_ai_jobs_created_at ON ai_jobs(created_at);
     """,
+    """
+    ALTER TABLE payment_orders
+        ADD COLUMN qr_image_url TEXT,
+        ADD COLUMN checked_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+        ADD COLUMN refund_satang INTEGER CHECK (refund_satang > 0 AND refund_satang <= amount_thb * 100),
+        ADD COLUMN refund_note TEXT,
+        ADD COLUMN refund_started_at DOUBLE PRECISION,
+        ADD COLUMN refund_ref TEXT,
+        ADD COLUMN refunded_at DOUBLE PRECISION;
+    CREATE INDEX idx_payment_orders_pending ON payment_orders(checked_at) WHERE status = 'pending';
+    CREATE TABLE payment_issues (
+        issue_key TEXT PRIMARY KEY,
+        detail TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL,
+        resolved_at DOUBLE PRECISION,
+        note TEXT
+    );
+    """,
 ]
 
 
@@ -262,6 +298,10 @@ def _sqlite() -> Iterator[Connection]:
         with _setup_lock:
             if key not in _sqlite_ready:
                 raw.executescript(_SQLITE_SCHEMA)
+                known = {row["name"] for row in raw.execute("PRAGMA table_info(payment_orders)")}
+                for column in _SQLITE_COLUMNS:
+                    if column.split()[3] not in known:
+                        raw.execute(f"ALTER TABLE {column}")
                 _sqlite_ready.add(key)
         yield Connection(raw, postgres=False)
         raw.commit()

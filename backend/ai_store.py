@@ -1,4 +1,4 @@
-"""Orders, credit ledger, AI explanation cache and LLM usage log.
+"""Credit balances, AI explanation cache and LLM usage log.
 
 db.py decides where this is stored: PostgreSQL in production, SQLite for development.
 Cache key: hash of the exact AI input (see make_cache_key).
@@ -144,57 +144,6 @@ def credit_expiry_iso(months: int = 12, now: datetime | None = None) -> str:
     return _iso(_add_months(base, months))
 
 
-def create_payment_order(
-    *,
-    order_id: str,
-    user_id: str,
-    omise_charge_id: str | None,
-    amount_thb: int = 99,
-    credits: int = 60,
-    status: str = "pending",
-    expires_at: str | None = None,
-) -> dict[str, Any]:
-    now = time.time()
-    with db.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO payment_orders (
-                order_id, user_id, omise_charge_id, amount_thb, credits,
-                status, expires_at, created_at, paid_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
-            """,
-            (order_id, user_id, omise_charge_id, int(amount_thb), int(credits), status, expires_at, now),
-        )
-    return get_order_by_order_id(order_id) or {}
-
-
-def get_order_by_order_id(order_id: str) -> dict[str, Any] | None:
-    with db.connect() as conn:
-        row = conn.execute("SELECT * FROM payment_orders WHERE order_id = ?", (order_id,)).fetchone()
-    return dict(row) if row else None
-
-
-def get_order_by_charge_id(omise_charge_id: str) -> dict[str, Any] | None:
-    with db.connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM payment_orders WHERE omise_charge_id = ?",
-            (omise_charge_id,),
-        ).fetchone()
-    return dict(row) if row else None
-
-
-def update_order_status_by_charge(omise_charge_id: str, status: str) -> bool:
-    if status not in {"pending", "paid", "failed", "expired"}:
-        return False
-    with db.connect() as conn:
-        cur = conn.execute(
-            "UPDATE payment_orders SET status = ? WHERE omise_charge_id = ? AND status != 'paid'",
-            (status, omise_charge_id),
-        )
-        conn.commit()
-        return cur.rowcount > 0
-
-
 def get_balance(user_id: str) -> int:
     """Sum of all unexpired ledger deltas for this user (never negative)."""
     if not user_id:
@@ -210,56 +159,6 @@ def get_balance(user_id: str) -> int:
             (user_id, now),
         ).fetchone()
     return max(0, int(row["balance"] or 0))
-
-
-def mark_order_paid_and_grant_credits(
-    omise_charge_id: str,
-    *,
-    validity_months: int = 12,
-) -> bool:
-    """Atomically mark an order paid and grant its credits once (idempotent)."""
-    if not omise_charge_id:
-        return False
-    now = time.time()
-    with db.connect() as conn:
-        conn.begin_exclusive(f"charge:{omise_charge_id}")
-        order = conn.execute(
-            "SELECT * FROM payment_orders WHERE omise_charge_id = ?",
-            (omise_charge_id,),
-        ).fetchone()
-        if not order:
-            conn.rollback()
-            return False
-
-        ledger_key = f"purchase:{order['order_id']}"
-        existing = conn.execute(
-            "SELECT id FROM credit_ledger WHERE idempotency_key = ?",
-            (ledger_key,),
-        ).fetchone()
-
-        if order["status"] != "paid":
-            conn.execute(
-                "UPDATE payment_orders SET status = 'paid', paid_at = ? WHERE id = ?",
-                (now, order["id"]),
-            )
-        if not existing:
-            conn.execute(
-                """
-                INSERT INTO credit_ledger (
-                    user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
-                ) VALUES (?, ?, 'purchase', ?, ?, ?, ?)
-                """,
-                (
-                    order["user_id"],
-                    int(order["credits"]),
-                    order["order_id"],
-                    ledger_key,
-                    credit_expiry_iso(validity_months),
-                    now,
-                ),
-            )
-        conn.commit()
-        return True
 
 
 def recent_credit_ledger(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -283,6 +182,8 @@ def integrity_report() -> dict[str, int]:
         "paid_thb": "SELECT COALESCE(SUM(amount_thb), 0) AS n FROM payment_orders WHERE status = 'paid'",
         "ledger_rows": "SELECT COUNT(*) AS n FROM credit_ledger",
         "ledger_sum": "SELECT COALESCE(SUM(delta), 0) AS n FROM credit_ledger",
+        "open_payment_issues": "SELECT COUNT(*) AS n FROM payment_issues WHERE resolved_at IS NULL",
+        "refunds_to_transfer": "SELECT COUNT(*) AS n FROM payment_orders WHERE refund_satang IS NOT NULL AND refunded_at IS NULL",
         "unfinished_jobs": "SELECT COUNT(*) AS n FROM ai_jobs WHERE status = 'pending'",
         "last_ledger_id": "SELECT COALESCE(MAX(id), 0) AS n FROM credit_ledger",
         "paid_without_credits": """

@@ -5,13 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 import ai_store
 import credit_jobs
 import db
+import orders
 import pytest
-from conftest import balance, signed_in, spend
+from conftest import balance, charge_of, purchase, signed_in, spend
 
 
 def grant(user_id, credits=60, order="ord_1"):
-    ai_store.create_payment_order(order_id=order, user_id=user_id, omise_charge_id=f"chrg_{order}", credits=credits)
-    assert ai_store.mark_order_paid_and_grant_credits(f"chrg_{order}")
+    assert purchase(user_id, credits, order)
 
 
 def in_parallel(fn, count):
@@ -39,20 +39,19 @@ def test_same_key_is_refunded_once():
 
 
 def test_parallel_payment_notices_grant_once():
-    ai_store.create_payment_order(order_id="o", user_id="u", omise_charge_id="c")
-    assert all(in_parallel(lambda _: ai_store.mark_order_paid_and_grant_credits("c"), 8))
+    order, _ = orders.open_order("u", amount_thb=99, credits=60, ttl_seconds=900)
+    assert in_parallel(lambda _: orders.grant(order["order_id"], "c"), 8).count(True) == 1
     assert ai_store.get_balance("u") == 60
 
 
 def test_paid_order_cannot_become_failed():
     grant("u")
-    assert ai_store.update_order_status_by_charge("chrg_ord_1", "failed") is False
-    assert ai_store.get_order_by_order_id("ord_1")["status"] == "paid"
+    orders.close_unpaid("ord_1", "failed")
+    assert orders.get("ord_1")["status"] == "paid"
 
 
 def test_expired_credits_are_not_counted():
-    ai_store.create_payment_order(order_id="o", user_id="u", omise_charge_id="c")
-    ai_store.mark_order_paid_and_grant_credits("c", validity_months=-1)
+    purchase("u", months=-1)
     assert ai_store.get_balance("u") == 0
     assert spend("u", "key") is False
 
@@ -115,9 +114,10 @@ def test_nothing_is_refunded_without_a_deduction():
 def test_integrity_report():
     grant("u")
     spend("u", "key")
-    ai_store.create_payment_order(order_id="unpaid", user_id="u", omise_charge_id="c2")
+    orders.open_order("u", amount_thb=99, credits=60, ttl_seconds=900)
     assert ai_store.integrity_report() == {
         "users": 0, "orders": 2, "paid_orders": 1, "paid_thb": 99, "ledger_rows": 2, "ledger_sum": 59, "last_ledger_id": 2, "unfinished_jobs": 1,
+        "open_payment_issues": 0, "refunds_to_transfer": 0,
         "paid_without_credits": 0, "credits_without_payment": 0, "refunds_without_deduction": 0,
         "overspent_purchases": 0,
     }
@@ -158,9 +158,10 @@ def test_live_key_cannot_sell_credits_kept_in_sqlite(client, omise, monkeypatch,
 def test_lost_database_url_is_noticed_when_the_key_is_live(client, omise, webhook, llm, explain, monkeypatch):
     """Otherwise Omise gets a 200 for an order nobody can find, and stops telling us about the payment."""
     order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
-    omise.pay(order["charge_id"])
+    charge_id = charge_of(order)
+    omise.pay(charge_id)
     monkeypatch.setenv("OMISE_SECRET_KEY", LIVE_KEYS[0])
-    assert webhook(order["charge_id"]).status_code == 503
+    assert webhook(charge_id).status_code == 503
     assert client.get("/ready").status_code == 503
     assert client.get("/api/billing/balance", headers=signed_in("buyer")).status_code == 503
     assert explain("buyer").status_code == 503

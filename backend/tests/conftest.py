@@ -11,7 +11,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,29 +27,37 @@ import credit_jobs  # noqa: E402
 import db  # noqa: E402
 import limits  # noqa: E402
 import main  # noqa: E402
+import orders  # noqa: E402
 
 WEBHOOK_SECRET = b"test-webhook-secret-not-a-real-one"
 
 
 class FakeOmise:
-    """In-memory stand-in for the two Omise calls used by billing.py."""
+    """In-memory stand-in for the Omise calls used by billing.py."""
 
     def __init__(self):
         self.charges = {}
         self.requests = []
+        self.down = False
+        self.qr = "https://api.omise.co/charges/x/qr.svg"
 
     async def request(self, method, path, data=None):
         self.requests.append((method, path))
-        if path == "/sources":
-            return {"id": "src_test_1"}
+        if self.down:
+            raise billing.BillingError(billing.OMISE_UNAVAILABLE)
         if method == "POST" and path == "/charges":
             charge_id = f"chrg_test_{len(self.charges) + 1}"
             self.charges[charge_id] = {
-                "id": charge_id, "paid": False, "status": "pending",
-                "amount": int(data["amount"]), "currency": "THB",
-                "source": {"scannable_code": {"image": {"download_uri": "https://example.test/qr.png"}}},
+                "id": charge_id, "paid": False, "status": "pending", "amount": int(data["amount"]),
+                "currency": data["currency"], "expires_at": data["expires_at"], "refunded_amount": 0,
+                "metadata": {k[9:-1]: v for k, v in data.items() if k.startswith("metadata[")},
+                "source": {"type": data["source[type]"], "scannable_code": {"image": {"download_uri": self.qr}}},
             }
             return self.charges[charge_id]
+        if path.startswith("/charges?"):
+            query = dict(parse_qsl(path.split("?")[1]))
+            start = int(query["offset"])
+            return {"data": list(self.charges.values())[start:start + int(query["limit"])]}
         charge_id = path.rsplit("/", 1)[1]
         if charge_id not in self.charges:
             raise billing.BillingError("charge was not found")
@@ -57,6 +65,9 @@ class FakeOmise:
 
     def pay(self, charge_id, **overrides):
         self.charges[charge_id].update({"paid": True, "status": "successful", **overrides})
+
+    def created(self):
+        return [r for r in self.requests if r == ("POST", "/charges")]
 
 
 class FakeLLM:
@@ -123,6 +134,17 @@ def balance(name):
     return ai_store.get_balance(uid(name))
 
 
+def charge_of(order):
+    return orders.get(order["order_id"])["omise_charge_id"]
+
+
+def purchase(user_id, credits=60, order="ord_1", months=12):
+    """A paid order straight in the database, without Omise."""
+    with db.connect() as conn:
+        orders._insert(conn, order, user_id, f"chrg_{order}", 99, credits, None)
+    return orders.grant(order, f"chrg_{order}", validity_months=months)
+
+
 def spend(user_id, key):
     """Start an answer that costs one credit. False when it was not charged."""
     return credit_jobs.start(user_id, f"question-{key}", key, answer_ttl=900)[0] == credit_jobs.STARTED
@@ -186,8 +208,9 @@ def buy(client, omise, webhook):
     """Sign in, create an order, mark it paid at the fake Omise and deliver the webhook."""
     def run(name):
         order = client.post("/api/billing/create-promptpay", headers=signed_in(name)).json()
-        omise.pay(order["charge_id"])
-        assert webhook(order["charge_id"]).json()["credited"] is True
+        charge_id = charge_of(order)
+        omise.pay(charge_id)
+        assert webhook(charge_id).json()["credited"] is True
         return order
     return run
 
