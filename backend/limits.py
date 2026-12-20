@@ -13,7 +13,9 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -32,6 +34,11 @@ LLM_USAGE_DAYS = 90  # as promised in the privacy policy
 PURGE_EVERY_SECONDS = 3600
 
 
+@lru_cache
+def _warn_once(message: str) -> None:
+    log.error(message)
+
+
 # --- Whose request is it ---
 
 def client_ip(request: Request) -> str:
@@ -48,7 +55,7 @@ def client_ip(request: Request) -> str:
         if len(values) == 1:
             candidates.insert(0, values[0].strip())
         else:
-            log.warning("CLIENT_IP_HEADER %s was sent %d times, so it is ignored", header, len(values))
+            _warn_once(f"A request had no single {header} header. Check CLIENT_IP_HEADER, see docs/LIMITS.md")
     for value in candidates:
         try:
             address = ipaddress.ip_address(value)
@@ -65,14 +72,15 @@ def client_ip(request: Request) -> str:
 # --- Daily free quota ---
 
 def _setting(name: str, default: int) -> int:
+    """A value we cannot read, such as "off", means 0: these settings limit what we spend."""
     raw = (os.getenv(name) or "").strip()
     if not raw:
         return default
     try:
         return max(0, int(raw))
     except ValueError:
-        log.error("%s is not a whole number, using %d", name, default)
-        return default
+        _warn_once(f"{name} is not a whole number, so no free answers are given")
+        return 0
 
 
 def free_counters(request: Request, client_id: str | None, user: dict[str, Any] | None) -> dict[str, int]:
@@ -134,7 +142,7 @@ def free_reserve(counters: dict[str, int]) -> str | None:
     return day
 
 
-def free_release(counters: dict[str, int], day: str) -> None:
+def free_release(counters: Iterable[str], day: str) -> None:
     """Give back what free_reserve() took."""
     with db.connect() as conn:
         for name in counters:

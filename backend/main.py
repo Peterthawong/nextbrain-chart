@@ -15,9 +15,9 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager
-from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -504,6 +504,13 @@ class LLMCallError(RuntimeError):
         self.model = model
         self.code = code
         self.status_code = status_code
+        # Refused with an error status: not charged. A timeout or a useless answer may well be.
+        self.maybe_billed = status_code is None and code != "not_configured"
+
+
+class LLMUnavailable(HTTPException):
+    """No provider gave an answer. `maybe_billed`: at least one may charge us for trying."""
+    maybe_billed = False
 
 
 async def _call_deepseek_llm(
@@ -683,16 +690,13 @@ async def _call_gemini_llm(
     return text, usage
 
 
-def _llm_unavailable_error(status_code: int = 502) -> HTTPException:
-    if status_code == 503:
-        return HTTPException(
-            status_code=503,
-            detail="ระบบ AI ยังไม่พร้อมใช้งานในขณะนี้ กรุณาลองใหม่อีกครั้งภายหลังครับ",
-        )
-    return HTTPException(
-        status_code=502,
-        detail="ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งครับ",
-    )
+def _llm_unavailable_error(failures: list[LLMCallError]) -> LLMUnavailable:
+    if failures:
+        error = LLMUnavailable(status_code=502, detail="ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งครับ")
+    else:
+        error = LLMUnavailable(status_code=503, detail="ระบบ AI ยังไม่พร้อมใช้งานในขณะนี้ กรุณาลองใหม่อีกครั้งภายหลังครับ")
+    error.maybe_billed = any(failure.maybe_billed for failure in failures)
+    return error
 
 
 async def _call_free_llm(
@@ -706,57 +710,23 @@ async def _call_free_llm(
     the reserved credit/quota and returns a polite retry message.
     """
     explicit = _llm_routing_mode()
-
-    if explicit == "gemini":
-        try:
-            return await _call_gemini_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("Gemini explicit provider failed (%s)", exc.code)
-            raise _llm_unavailable_error() from None
-
-    if explicit == "anthropic":
-        try:
-            return await _call_anthropic_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("Anthropic explicit provider failed (%s)", exc.code)
-            raise _llm_unavailable_error() from None
-
-    if explicit == "deepseek":
-        try:
-            return await _call_deepseek_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("DeepSeek explicit provider failed (%s)", exc.code)
-            raise _llm_unavailable_error() from None
-
-    # Default routing: DeepSeek primary -> Anthropic Claude fallback.
-    attempted = False
-    if _env("DEEPSEEK_API_KEY"):
-        attempted = True
-        try:
-            return await _call_deepseek_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("DeepSeek primary failed (%s) — falling back to Anthropic Claude", exc.code)
+    if explicit:
+        route = [explicit]
     else:
-        log.info("DEEPSEEK_API_KEY not configured — trying Anthropic Claude fallback")
-
-    if _env("ANTHROPIC_API_KEY"):
-        attempted = True
+        route = [name for name, ready in (
+            ("deepseek", _env("DEEPSEEK_API_KEY")),
+            ("anthropic", _env("ANTHROPIC_API_KEY")),
+            ("gemini", _gemini_enabled() and _env("GEMINI_API_KEY")),  # paused unless enabled by env
+        ) if ready]
+    calls = {"deepseek": _call_deepseek_llm, "anthropic": _call_anthropic_llm, "gemini": _call_gemini_llm}
+    failures: list[LLMCallError] = []
+    for name in route:
         try:
-            return await _call_anthropic_llm(system_prompt, user_content, ctx)
+            return await calls[name](system_prompt, user_content, ctx)
         except LLMCallError as exc:
-            log.warning("Anthropic Claude fallback failed (%s)", exc.code)
-    else:
-        log.warning("ANTHROPIC_API_KEY not configured — no Anthropic fallback available")
-
-    # Gemini remains paused unless explicitly enabled by env (future opt-in only).
-    if _gemini_enabled() and _env("GEMINI_API_KEY"):
-        attempted = True
-        try:
-            return await _call_gemini_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("Gemini opt-in fallback failed (%s)", exc.code)
-
-    raise _llm_unavailable_error(502 if attempted else 503)
+            log.warning("AI provider %s failed (%s)", name, exc.code)
+            failures.append(exc)
+    raise _llm_unavailable_error(failures)
 
 
 def _parse_explain_response(raw_text: str) -> dict[str, Any]:
@@ -879,7 +849,7 @@ def _refund(user_id: str, request_id: str) -> None:
         log.critical("Credit refund failed: user=%s request=%s", user_id, request_id, exc_info=True)
 
 
-def _release_free(counters: dict[str, int], day: str) -> None:
+def _release_free(counters: Iterable[str], day: str) -> None:
     try:
         limits.free_release(counters, day)
     except Exception:  # noqa: BLE001 - one free answer less for today
@@ -899,6 +869,8 @@ async def _reserve_free(counters: dict[str, int]) -> str | None:
     except asyncio.CancelledError:
         db.submit(undo)
         raise
+    # Not undone after a database error: whether it was counted is unknown, and giving back something that
+    # was not taken would raise the ceiling for everyone. At worst a visitor loses one free answer.
 
 
 async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool:
@@ -906,7 +878,8 @@ async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool
 
     def undo() -> None:
         wait([job])  # never in the queue behind us: jobs start in the order they were submitted
-        _refund(user_id, request_id)
+        if job.exception() or job.result():
+            _refund(user_id, request_id)
 
     try:
         return await asyncio.shield(asyncio.wrap_future(job))
@@ -974,7 +947,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         }
 
     if not _free_ai_configured():
-        raise _llm_unavailable_error(503)
+        raise _llm_unavailable_error([])
 
     # Charge source: ADMIN_USER_IDS bypass everything; otherwise purchased ledger credit first,
     # then the 15/day free quota. Cache hits never reach this block.
@@ -991,7 +964,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
     except Exception:  # noqa: BLE001 - without the ledger we cannot tell who pays, so do no work
         log.exception("Credit ledger unavailable")
         raise HTTPException(status_code=503, detail="ระบบเครดิตไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง") from None
-    give_back = partial(_refund, billing_user_id, request_id) if charged_source == "credit" else lambda: None
+    day = None
     if not charged_source:
         day = await _reserve_free(counters)
         if day is None:
@@ -1006,7 +979,13 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
                 "quota_reset_at": limits.free_reset_at(),
             })
         charged_source = "free_quota"
-        give_back = partial(_release_free, counters, day)
+
+    def give_back(maybe_billed: bool) -> None:
+        if charged_source == "credit":
+            _refund(billing_user_id, request_id)
+        elif charged_source == "free_quota":
+            # The total is our ceiling on cost, so it keeps counting what the provider may charge us for.
+            _release_free([name for name in counters if not (maybe_billed and name == limits.EVERYONE)], day)
 
     ctx = {
         "symbol": body.symbol,
@@ -1022,13 +1001,13 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         )
         parsed = _parse_explain_response(raw_text)
     except asyncio.CancelledError:
-        db.submit(give_back)  # not awaited: a cancelled request may not wait
+        db.submit(give_back, maybe_billed=True)  # not awaited: a cancelled request may not wait
         raise
-    except HTTPException:
-        await db.run(give_back)
+    except LLMUnavailable as exc:
+        await db.run(give_back, maybe_billed=exc.maybe_billed)
         raise
     except Exception:  # noqa: BLE001 - never charge a credit on unexpected failure
-        await db.run(give_back)
+        await db.run(give_back, maybe_billed=True)
         log.exception("Free AI explanation failed unexpectedly")
         raise HTTPException(status_code=502, detail="อธิบายโครงสร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง") from None
 

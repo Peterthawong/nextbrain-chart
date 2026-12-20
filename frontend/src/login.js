@@ -94,7 +94,12 @@ export async function logout({ fetchImpl = fetch } = {}) {
   if (!getSession()) return true;
   const request = sessionFetch(`${getBackendUrl()}/api/auth/logout`, { method: 'POST' }, fetchImpl);
   clearSession();
-  try { return (await request).ok; } catch { return false; }
+  try {
+    const res = await request;
+    return res.ok || res.status === 401; // 401: the server had already ended it
+  } catch {
+    return false;
+  }
 }
 
 const CSS = `

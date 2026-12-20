@@ -83,7 +83,7 @@ def test_top_up_is_only_suggested_while_it_is_possible(monkeypatch):
         assert ("เติมเครดิต" in main._quota_message("client:x")) is expected
 
 
-@pytest.mark.parametrize("raw,expected", [("", 500), ("7", 7), ("-1", 0), ("many", 500)])
+@pytest.mark.parametrize("raw,expected", [("", 500), ("7", 7), ("-1", 0), ("off", 0)])
 def test_settings(monkeypatch, raw, expected):
     monkeypatch.setenv("FREE_QUOTA_TOTAL", raw)
     assert limits._setting("FREE_QUOTA_TOTAL", 500) == expected
@@ -104,11 +104,48 @@ def test_refused_request_takes_from_no_counter():
 
 # --- Giving back ---
 
-def test_failed_answer_is_given_back_to_every_counter(ask, llm):
-    ask()
-    llm.error = RuntimeError("boom")
-    assert ask().status_code == 502
-    assert set(counters().values()) == {1}
+@pytest.mark.parametrize("failures,total", [
+    ([(429, "rate_limited")], 0),
+    ([(None, "timeout")], 1),
+    ([(None, "empty_response")], 1),
+    ([(None, "timeout"), (500, "http_500")], 1),
+    ([(402, "http_402"), (500, "http_500")], 0),
+], ids=str)
+def test_failed_answer_only_counts_against_the_total_when_it_may_cost_us(explain, monkeypatch, failures, total):
+    calls = iter(failures)
+
+    async def fail(*args):
+        status, code = next(calls)
+        raise main.LLMCallError("p", "m", code, status_code=status)
+
+    monkeypatch.setattr(main, "_call_deepseek_llm", fail)
+    monkeypatch.setattr(main, "_call_anthropic_llm", fail)
+    if len(failures) == 2:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert explain().status_code == 502
+    assert next(calls, None) is None
+    used = counters()
+    assert used.pop(limits.EVERYONE) == total
+    assert set(used.values()) == {0}
+
+
+def test_useless_answers_cannot_be_repeated_past_the_total(ask, llm, monkeypatch):
+    monkeypatch.setenv("FREE_QUOTA_TOTAL", "3")
+    llm.error = RuntimeError("answered, but unusable")
+    assert [ask().status_code for _ in range(5)] == [502, 502, 502, 429, 429]
+
+
+def test_unknown_result_of_counting_never_raises_the_ceiling(monkeypatch, explain, llm):
+    limits.free_reserve({limits.EVERYONE: 500})
+
+    def lose_connection(wanted):
+        raise db.StoreError("connection lost")
+
+    monkeypatch.setattr(limits, "free_reserve", lose_connection)
+    assert explain().status_code == 503
+    db.drain()
+    assert counters() == {limits.EVERYONE: 1}
+    assert llm.prompts == []
 
 
 def test_answer_that_fails_after_midnight_is_given_back_to_the_day_it_was_taken_from(monkeypatch):

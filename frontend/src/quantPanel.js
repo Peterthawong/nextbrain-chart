@@ -304,6 +304,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     if (typeof value === 'number' && Number.isFinite(value)) {
       creditBalance = Math.max(0, value);
       syncCreditUI();
+      syncQuotaUI();
     }
   };
   async function refreshCreditBalance() {
@@ -381,7 +382,8 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   const syncDot = () => { dot.classList.toggle('ready', hasKey() || quota.remaining > 0); };
   const syncQuotaUI = () => {
     const byok = hasKey();
-    quotaExhausted.style.display = !byok && quota.remaining <= 0 ? 'block' : 'none';
+    const hasCredits = creditIsAdmin || creditBalance > 0;
+    quotaExhausted.style.display = !byok && !hasCredits && quota.remaining <= 0 ? 'block' : 'none';
     quotaText.textContent = `${quota.remaining}/${quota.limit}`;
     const pct = quota.limit > 0 ? Math.max(0, Math.min(100, (quota.remaining / quota.limit) * 100)) : 0;
     quotaProgressFill.style.width = `${pct}%`;
