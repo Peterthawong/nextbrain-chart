@@ -52,7 +52,17 @@ export function attachDrawingsPerSymbol(ws) {
     chart.ready().then(() => {
       if (cur) return;
       cur = chart.market.symbol ?? null;
-      if (cur && !localStorage.getItem(drawingsKeys(chart, cur).key)) save(); // seed from what persist restored
+      if (!cur) return;
+      const k = drawingsKeys(chart, cur);
+      const raw = localStorage.getItem(k.key) ?? (k.legacy && localStorage.getItem(k.legacy));
+      if (raw) {
+        try {
+          const doc = JSON.parse(raw);
+          if (doc) chart.drawings.fromJSON(doc);
+        } catch { /* corrupt: keep restored workspace drawings */ }
+      } else {
+        save(); // seed from what persist restored
+      }
     });
   }
 

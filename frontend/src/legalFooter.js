@@ -3,7 +3,8 @@
  * Links point to the static /terms and /privacy pages in frontend/public/.
  */
 const CSS = `
-body.nbc-has-legal-footer #app{height:calc(100% - 26px)}
+body.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-footer-h,26px))}
+body.nbc-has-legal-footer.nbc-has-topbar #app{height:calc(100% - var(--nbc-topbar-h,36px) - var(--nbc-footer-h,26px))}
 .nbc-legal-footer{position:fixed;left:0;right:0;bottom:0;height:26px;z-index:59;display:flex;align-items:center;gap:10px;flex-wrap:nowrap;justify-content:center;padding:0 12px;overflow:hidden;font:10.5px system-ui,-apple-system,sans-serif;color:#64748b;background:#0b0e14;border-top:1px solid #1e2536}
 .nbc-legal-footer a{color:#94a3b8;text-decoration:none;white-space:nowrap}
 .nbc-legal-footer a:hover{color:#e2e8f0;text-decoration:underline}

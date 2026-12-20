@@ -13,19 +13,18 @@ const KEY = 'vela.sourceMode';
 export const MODES = {
   binance: {
     label: 'Binance ฟรี',
-    persist: 'vela-workspace-binance',
-    symbols: ['PAXGUSDT', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+    persist: 'vela-workspace-tabs-binance',
+    // Public mode intentionally limited to Binance BTCUSDT / ETHUSDT (see /terms).
+    symbols: ['BTCUSDT', 'ETHUSDT'],
     cells: {
-      gold: { symbol: 'binance:PAXGUSDT' },
       btc: { symbol: 'binance:BTCUSDT' },
       eth: { symbol: 'binance:ETHUSDT' },
-      sol: { symbol: 'binance:SOLUSDT' },
     },
     providers: () => ({ binance: () => new BinanceProvider() }),
   },
   mt5: {
     label: 'MT5',
-    persist: 'vela-workspace', // unchanged key: keeps the drawings saved before modes existed
+    persist: 'vela-workspace-tabs-mt5',
     symbols: ['USTECm', 'US500m', 'XAUUSDm', 'EURUSDm'],
     cells: {
       nas: { symbol: 'mt5:USTECm' },
@@ -70,7 +69,6 @@ export function mountModeToggle(mode, { container = null } = {}) {
     box.append(b);
   }
   (container || getTopBarSlot()).append(box);
-  mountFeedbackLink();
   return box;
 }
 
