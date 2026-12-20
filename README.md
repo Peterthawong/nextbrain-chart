@@ -126,7 +126,15 @@ curl -X POST http://localhost:8000/api/marks/signals -H "Content-Type: applicati
 ### เทสต์ backend
 ```powershell
 cd backend
-python -m unittest -v test_server   # ใช้ fake MetaTrader5 ไม่ต้องมี terminal
+pip install -r requirements-dev.txt
+python -m pytest -q   # ใช้ MetaTrader5, Omise และ AI จำลอง ไม่ต้องมี terminal หรือ key
+```
+
+### เทสต์ frontend
+```powershell
+cd frontend
+npm ci
+npm test
 ```
 
 ## โหมดข้อมูล: Binance (Free) vs MT5

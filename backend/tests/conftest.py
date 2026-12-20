@@ -1,0 +1,158 @@
+"""Shared fixtures: temporary SQLite, fake Omise and fake LLM. Nothing here touches the network."""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+os.environ["FRONTEND_ORIGIN"] = "http://localhost:5173"  # read once, when main is imported
+
+import billing  # noqa: E402
+import main  # noqa: E402
+
+WEBHOOK_SECRET = b"test-webhook-secret-not-a-real-one"
+
+
+class FakeOmise:
+    """In-memory stand-in for the two Omise calls used by billing.py."""
+
+    def __init__(self):
+        self.charges = {}
+        self.requests = []
+
+    async def request(self, method, path, data=None):
+        self.requests.append((method, path))
+        if path == "/sources":
+            return {"id": "src_test_1"}
+        if method == "POST" and path == "/charges":
+            charge_id = f"chrg_test_{len(self.charges) + 1}"
+            self.charges[charge_id] = {
+                "id": charge_id, "paid": False, "status": "pending",
+                "amount": int(data["amount"]), "currency": "THB",
+                "source": {"scannable_code": {"image": {"download_uri": "https://example.test/qr.png"}}},
+            }
+            return self.charges[charge_id]
+        charge_id = path.rsplit("/", 1)[1]
+        if charge_id not in self.charges:
+            raise billing.BillingError("charge was not found")
+        return self.charges[charge_id]
+
+    def pay(self, charge_id, **overrides):
+        self.charges[charge_id].update({"paid": True, "status": "successful", **overrides})
+
+
+class FakeLLM:
+    def __init__(self):
+        self.prompts = []
+        self.error = None
+
+    async def call(self, system_prompt, user_content, ctx):
+        self.prompts.append(user_content)
+        if self.error:
+            raise self.error
+        return json.dumps({"analysis": f"answer {len(self.prompts)}", "suggestions": []}), {"total_tokens": 1}
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_DB_PATH", str(tmp_path / "test.sqlite3"))
+    monkeypatch.setenv("OMISE_SECRET_KEY", "fake-key-for-tests")
+    monkeypatch.setenv("OMISE_WEBHOOK_SECRET", base64.b64encode(WEBHOOK_SECRET).decode())
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key-for-tests")
+    # A developer's backend/.env must not change the result.
+    for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER", "AI_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    main._quota_usage.clear()
+    yield
+    main._quota_usage.clear()
+
+
+@pytest.fixture
+def omise(monkeypatch):
+    fake = FakeOmise()
+    monkeypatch.setattr(billing, "_omise_request", fake.request)
+    return fake
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    fake = FakeLLM()
+    monkeypatch.setattr(main, "_call_free_llm", fake.call)
+    return fake
+
+
+@pytest.fixture
+def client():
+    return TestClient(main.app, raise_server_exceptions=False)
+
+
+@pytest.fixture
+def webhook(client):
+    def send(charge_id, *, secret=WEBHOOK_SECRET, timestamp=None, body=None):
+        raw = body if body is not None else json.dumps({"key": "charge.complete", "data": {"id": charge_id}}).encode()
+        ts = timestamp or str(int(time.time()))
+        signature = hmac.new(secret, ts.encode() + b"." + raw, hashlib.sha256).hexdigest()
+        return client.post("/api/webhooks/omise", content=raw, headers={
+            "omise-signature": signature, "omise-signature-timestamp": ts,
+        })
+    return send
+
+
+@pytest.fixture
+def buy(client, omise, webhook):
+    """Create an order, mark it paid at the fake Omise and deliver the webhook."""
+    def run(user_id):
+        order = client.post("/api/billing/create-promptpay", json={"client_id": user_id}).json()
+        omise.pay(order["charge_id"])
+        assert webhook(order["charge_id"]).json()["credited"] is True
+        return order
+    return run
+
+
+def make_candles(count=300, base=100.0, step_ms=900_000):
+    """Deterministic zig-zag series with swings, gaps and sweeps."""
+    import math
+    out, close = [], base
+    for i in range(count):
+        open_ = close
+        close = base + 8 * math.sin(i / 6) + 3 * math.sin(i / 1.7)
+        wick = 0.6 + (i % 5) * 0.2
+        out.append({
+            "time": 1_760_000_000_000 + i * step_ms,
+            "open": open_, "high": max(open_, close) + wick,
+            "low": min(open_, close) - wick, "close": close, "volume": 10.0,
+        })
+    return out
+
+
+@pytest.fixture
+def candles():
+    return make_candles()
+
+
+@pytest.fixture
+def engine_result(client, candles):
+    """Exactly what the browser receives from the engine and posts back for an explanation."""
+    res = client.post("/api/smc/analyze", json={"symbol": "binance:BTCUSDT", "timeframe": "15", "candles": candles})
+    assert res.status_code == 200
+    return res.json()
+
+
+@pytest.fixture
+def explain(client, engine_result):
+    def run(client_id="user-1", structure=None, **extra):
+        data = structure if structure is not None else engine_result
+        return client.post("/api/ai/analyze", json={
+            "symbol": "binance:BTCUSDT", "timeframe": "15", "mode": "smc",
+            "structure": data, "last_candle_timestamp": data.get("last_candle_timestamp"),
+            "client_id": client_id, **extra,
+        })
+    return run
