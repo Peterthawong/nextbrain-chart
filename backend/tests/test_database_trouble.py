@@ -1,22 +1,36 @@
-"""Behaviour while SQLite is really locked, not just while one function is patched."""
+"""Behaviour while the database is really locked or gone, not just while one function is patched."""
+import asyncio
+import os
 import sqlite3
+import threading
+import time
 
 import ai_store
+import db as store
+import httpx
 import main
 import pytest
 
+TABLES = "ai_cache, credit_ledger, payment_orders"
+
 
 @pytest.fixture
-def db(monkeypatch):
-    """Short lock timeout, plus a switch that holds an exclusive lock from another connection."""
-    connect = sqlite3.connect
-    monkeypatch.setattr(ai_store.sqlite3, "connect", lambda path, timeout: connect(path, timeout=0.01))
-    ai_store.get_balance("anyone")  # create the schema first
-    holder = connect(ai_store.get_db_path(), isolation_level=None, check_same_thread=False)
+def db(monkeypatch, database):
+    """Short timeouts, plus a switch that holds an exclusive lock from another connection."""
+    monkeypatch.setattr(store, "TIMEOUT_SECONDS", 0.3)
+    ai_store.ping()  # create the schema first
+    if database == "postgres":
+        import psycopg
+        holder = psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
+        begin = ["BEGIN", f"LOCK TABLE {TABLES} IN ACCESS EXCLUSIVE MODE"]
+    else:
+        holder = sqlite3.connect(store.get_db_path(), isolation_level=None, check_same_thread=False)
+        begin = ["BEGIN EXCLUSIVE"]
 
     class Lock:
         def on(self):
-            holder.execute("BEGIN EXCLUSIVE")
+            for sql in begin:
+                holder.execute(sql)
 
         def off(self):
             holder.execute("ROLLBACK")
@@ -64,3 +78,76 @@ def test_failed_refund_is_logged_for_follow_up(explain, llm, buy, db, monkeypatc
     db.off()
     record, = [r for r in caplog.records if r.levelname == "CRITICAL"]
     assert "user-1" in record.getMessage()
+
+
+def test_webhook_fails_while_locked_and_works_when_omise_sends_it_again(client, omise, webhook, db):
+    order = client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).json()
+    omise.pay(order["charge_id"])
+    db.on()
+    assert webhook(order["charge_id"]).status_code == 503
+    db.off()
+    assert webhook(order["charge_id"]).json()["credited"] is True
+    assert ai_store.get_balance("buyer") == 60
+
+
+def test_no_qr_code_while_the_database_is_locked(client, omise, db):
+    db.on()
+    assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
+    db.off()
+    assert omise.requests == []
+
+
+def test_ready_reports_the_database_and_health_does_not(client, db):
+    assert client.get("/ready").json() == {"status": "ok"}
+    db.on()
+    res = client.get("/ready")
+    assert res.status_code == 503
+    assert list(res.json()) == ["detail"]
+    assert client.get("/health").status_code == 200
+
+
+def test_slow_database_does_not_stop_other_requests(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(ai_store, "get_balance", lambda user_id: release.wait(10) and 0)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
+            slow = asyncio.create_task(c.get("/api/billing/balance?client_id=a"))
+            await asyncio.sleep(0.05)
+            started = time.perf_counter()
+            assert (await c.get("/health")).status_code == 200
+            assert time.perf_counter() - started < 1
+            assert not slow.done()
+            release.set()
+            assert (await slow).status_code == 200
+
+    asyncio.run(run())
+
+
+def test_request_cancelled_during_the_deduction_keeps_the_credit(monkeypatch, engine_result, buy, llm):
+    """The thread cannot be stopped, so the deduction still commits and must be undone."""
+    buy("user-1")
+    entered, release = threading.Event(), threading.Event()
+    deduct = ai_store.deduct_credit
+
+    def slow_deduct(*args):
+        entered.set()
+        release.wait(10)
+        return deduct(*args)
+
+    monkeypatch.setattr(ai_store, "deduct_credit", slow_deduct)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
+            job = asyncio.create_task(c.post("/api/ai/analyze", json={
+                "symbol": "X", "timeframe": "15", "structure": engine_result, "client_id": "user-1"}))
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+            job.cancel()
+            threading.Timer(0.1, release.set).start()
+            await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(run())
+    assert [row["reason"] for row in ai_store.recent_credit_ledger("user-1")] == ["refund_error", "ai_explain", "purchase"]
+    assert ai_store.get_balance("user-1") == 60
+    assert llm.prompts == []

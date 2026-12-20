@@ -25,9 +25,10 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
 
 try:  # imported as package (repo root) or top-level module (cd backend)
-    from . import ai_store
+    from . import ai_store, db
 except ImportError:  # pragma: no cover
     import ai_store
+    import db
 
 log = logging.getLogger("nextbrain-billing")
 
@@ -74,6 +75,14 @@ def checkout_enabled() -> bool:
     return _env("BILLING_CHECKOUT_ENABLED").lower() == "true"
 
 
+def money_is_safe_here() -> bool:
+    """Real payments need PostgreSQL: a SQLite file on the server is lost at the next deploy.
+
+    Only a key Omise marks as test may be used without it, so an unknown key counts as real.
+    """
+    return db.is_postgres() or omise_config()["secret_key"].startswith("skey_test_")
+
+
 def admin_user_ids() -> set[str]:
     """Comma-separated owner/family user_ids from env ADMIN_USER_IDS (bypass AI deductions)."""
     raw = _env("ADMIN_USER_IDS")
@@ -104,7 +113,9 @@ def resolve_user_id(
         or request.headers.get("x-user-id")
         or request.headers.get("x-client-id")
         or ""
-    ).strip()
+    )
+    # PostgreSQL cannot store NUL or half a surrogate pair.
+    raw = raw.replace("\x00", "").encode("utf-8", "ignore").decode().strip()
     if raw:
         return raw[:128]
     forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
@@ -216,6 +227,10 @@ async def create_promptpay_order(user_id: str) -> dict[str, Any]:
         )
     if not user_id:
         raise BillingError("ไม่พบรหัสผู้ใช้สำหรับการเติมเครดิต")
+    if not money_is_safe_here():
+        log.error("Checkout refused: a live Omise key needs DATABASE_URL")
+        raise BillingNotConfiguredError("ระบบเติมเครดิตยังไม่พร้อมให้บริการ")
+    await db.run(ai_store.ping)  # no QR code if the order cannot be stored
 
     # Omise amount is in the smallest currency unit (satang): 99 THB = 9900.
     source = await _omise_request(
@@ -252,7 +267,8 @@ async def create_promptpay_order(user_id: str) -> dict[str, Any]:
         now=_now(),
     )
     order_id = f"ord_{uuid.uuid4().hex[:24]}"
-    ai_store.create_payment_order(
+    await db.run(
+        ai_store.create_payment_order,
         order_id=order_id,
         user_id=user_id,
         omise_charge_id=charge_id,
@@ -352,7 +368,7 @@ async def process_omise_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     if charged_id and charged_id != charge_id:
         return {"received": True, "processed": False, "reason": "charge_id_mismatch"}
 
-    order = ai_store.get_order_by_charge_id(charge_id)
+    order = await db.run(ai_store.get_order_by_charge_id, charge_id)
     if not order:
         return {"received": True, "processed": False, "paid": False, "credited": False, "reason": "order_not_found"}
 
@@ -360,7 +376,7 @@ async def process_omise_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     if not paid:
         status = str(charge.get("status") or "")
         if status in {"failed", "expired"}:
-            ai_store.update_order_status_by_charge(charge_id, status)
+            await db.run(ai_store.update_order_status_by_charge, charge_id, status)
         return {"received": True, "paid": False, "credited": False, "status": status or "unknown"}
 
     # Verify the verified Omise charge amount/currency matches our local order.
@@ -379,11 +395,12 @@ async def process_omise_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             "order_id": order["order_id"],
         }
 
-    credited = ai_store.mark_order_paid_and_grant_credits(
+    credited = await db.run(
+        ai_store.mark_order_paid_and_grant_credits,
         charge_id,
         validity_months=PLAN_VALIDITY_MONTHS,
     )
-    balance = ai_store.get_balance(order["user_id"])
+    balance = await db.run(ai_store.get_balance, order["user_id"])
     return {
         "received": True,
         "paid": True,
@@ -401,7 +418,7 @@ async def billing_balance(
     user_id: str | None = None,
 ) -> dict[str, Any]:
     uid = resolve_user_id(request, client_id=client_id, user_id=user_id)
-    balance = ai_store.get_balance(uid)
+    balance = await db.run(ai_store.get_balance, uid)
     return {
         "user_id": uid,
         "balance": balance,

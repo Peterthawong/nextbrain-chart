@@ -78,7 +78,8 @@ BYOK (AI Quant) เก็บ API Key ของทุกค่าย (Gemini, Dee
 uvicorn backend.main:app --reload --port 8000
 ```
 
-- `GET /health` → `{"status":"ok"}`
+- `GET /health` → `{"status":"ok"}` เมื่อโปรแกรมทำงาน, `GET /ready` → ตอบ 503 เมื่อฐานข้อมูลใช้ไม่ได้
+- ฐานข้อมูล, การสำรอง และการกู้คืน: ดู [docs/DATABASE.md](docs/DATABASE.md)
 - ปิดเป็นค่าเริ่มต้น เปิดด้วยค่า `true` ใน env ของ backend: `BILLING_CHECKOUT_ENABLED` (สร้างรายการเติมเงิน), `API_DOCS_ENABLED` (`/docs`, `/redoc`, `/openapi.json`)
 - ต้องตั้ง `CTRADER_ENABLED=true` ใน `backend/.env` ก่อน มิฉะนั้น endpoint ด้านล่างจะตอบ 404
 - `POST /api/ctrader/token` body `{"code":"..."}` → แลก token กับ `https://openapi.ctrader.com/apps/token`
