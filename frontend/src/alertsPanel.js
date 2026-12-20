@@ -6,13 +6,15 @@ import { msg, registerDrawingAction, registerIcon } from '@luxalgo/vela/plugin';
 import { createLocalAlerts } from './localAlerts.js';
 import { priceFor, parseSymbol } from './marketData.js';
 import { isSupported, describeDrawing, drawingToAlert, fibRatios, drawingTag } from './drawingToAlert.js';
+import { getTopBarSlot } from './topBar.js';
 
 const COND = { crosses_above: 'ตัดขึ้นเหนือ', crosses_below: 'ตัดลงต่ำกว่า', enters_zone: 'เข้าโซน', close_above: 'แท่งปิดเหนือ', close_below: 'แท่งปิดต่ำกว่า' };
 const FORM_COND = ['crosses_above', 'crosses_below', 'enters_zone']; // close_* come from AI watch proposals (they need a timeframe)
 const css = `
-.al-btn{position:fixed;right:12px;bottom:80px;z-index:60;padding:4px 12px;font:12px system-ui,sans-serif;color:#cbd5e1;background:rgba(15,19,28,.9);border:1px solid #2a3142;border-radius:6px;cursor:pointer}
-.al-btn b{color:#eab308}
-.al-drawer{position:fixed;right:12px;bottom:112px;width:340px;max-height:70vh;overflow:auto;z-index:60;padding:10px;font:12px system-ui,sans-serif;color:#cbd5e1;background:#0f131c;border:1px solid #2a3142;border-radius:8px;display:none}
+.al-btn{padding:0 8px;font-size:13px}
+.al-badge{min-width:16px;height:16px;padding:0 4px;display:inline-grid;place-items:center;border-radius:999px;background:#eab308;color:#1c1917;font:700 10px/1 system-ui,sans-serif}
+.al-badge.zero{background:#334155;color:#cbd5e1}
+.al-drawer{position:fixed;top:46px;right:12px;width:340px;max-width:calc(100vw - 24px);max-height:min(70vh,540px);overflow:auto;z-index:60;padding:10px;font:12px system-ui,sans-serif;color:#cbd5e1;background:#0f131c;border:1px solid #2a3142;border-radius:8px;display:none;box-shadow:0 8px 28px #0009}
 .al-drawer.open{display:block}
 .al-drawer h4{margin:10px 0 4px;font-size:12px;color:#94a3b8;text-transform:uppercase}
 .al-drawer form{display:grid;grid-template-columns:1fr 1fr;gap:6px}
@@ -22,7 +24,7 @@ const css = `
 .al-row{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid #1a2030}
 .al-row.off{opacity:.5}.al-row small{display:block;color:#64748b}
 .al-pick{grid-column:1/3;border:1px solid #2a3142;border-radius:4px;max-height:140px;overflow:auto}.al-pick div{padding:4px 6px;cursor:pointer}.al-pick div:hover{background:#1e2536}.al-tag{color:#eab308;margin-right:4px}
-.al-toasts{position:fixed;top:12px;right:12px;z-index:70;display:flex;flex-direction:column;gap:8px}
+.al-toasts{position:fixed;top:46px;right:12px;z-index:70;display:flex;flex-direction:column;gap:8px;max-width:calc(100vw - 24px)}
 .al-toast{max-width:320px;padding:10px 12px;font:13px system-ui,sans-serif;color:#fff;background:#7c2d12;border-left:4px solid #eab308;border-radius:6px;box-shadow:0 4px 16px #0008;cursor:pointer}
 `;
 
@@ -86,8 +88,10 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
     setTimeout(() => t.remove(), 15_000);
   }
 
-  // ---- drawer
-  const btn = el('button', { className: 'al-btn' });
+  // ---- top-bar bell button with count badge + drawer
+  const btn = el('button', { className: 'nbc-top-btn al-btn', type: 'button', title: 'แจ้งเตือนราคา' });
+  const alertBadge = el('span', { className: 'nbc-top-badge al-badge zero', textContent: '0' });
+  btn.append(document.createTextNode('🔔'), alertBadge);
   const drawer = el('div', { className: 'al-drawer' });
   btn.onclick = () => { drawer.classList.toggle('open'); if (drawer.classList.contains('open')) actx?.resume?.(); load(); };
 
@@ -123,7 +127,10 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
 
   function render() {
     const act = alerts.filter((a) => a.status !== 'triggered');
-    btn.replaceChildren('แจ้งเตือน ', el('b', { textContent: String(act.filter((a) => a.status === 'active').length) }));
+    const activeCount = act.filter((a) => a.status === 'active').length;
+    alertBadge.textContent = String(activeCount);
+    alertBadge.classList.toggle('zero', activeCount === 0);
+    btn.title = `แจ้งเตือนราคา (กำลังเฝ้า ${activeCount})`;
     if (!drawer.classList.contains('open')) return;
     const keep = drawer.querySelector('form');
     const form = keep ?? buildForm();
@@ -221,7 +228,8 @@ export function attachAlertsPanel(ws, { apiBase = '', local = false, symbols: SY
       form.scrollIntoView?.({ block: 'nearest' });
     },
   };
-  document.body.append(btn, drawer, toasts);
+  getTopBarSlot().append(btn);
+  document.body.append(drawer, toasts);
   if (local) {
     localEngine = createLocalAlerts({ onTrigger: (a, message) => { toast(a, message); beep(); load(); } });
     btn.title = 'แจ้งเตือนในเบราว์เซอร์: ทำงานขณะเปิดหน้านี้ไว้ (ไม่มี backend / Telegram)';

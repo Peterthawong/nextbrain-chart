@@ -6,6 +6,7 @@
  */
 import { BinanceProvider } from '@luxalgo/vela/providers/binance';
 import { Mt5Provider } from './mt5Provider.js';
+import { getTopBarSlot } from './topBar.js';
 
 const KEY = 'vela.sourceMode';
 
@@ -41,27 +42,42 @@ export function getMode() {
   return m in MODES ? m : 'binance';
 }
 
-export function mountModeToggle(mode) {
+export function mountModeToggle(mode, { container = null } = {}) {
+  if (!document.getElementById('nbc-mode-switch-css')) {
+    document.head.append(Object.assign(document.createElement('style'), {
+      id: 'nbc-mode-switch-css',
+      textContent: `
+.nbc-mode-switch{display:inline-flex;align-items:center;height:28px;border:1px solid #2a3142;border-radius:6px;overflow:hidden;background:rgba(15,19,28,.92);font:11px/1 system-ui,sans-serif}
+.nbc-mode-switch button{height:100%;padding:0 8px;border:0;cursor:pointer;font:inherit;background:transparent;color:#94a3b8}
+.nbc-mode-switch button:hover{color:#e2e8f0}
+.nbc-mode-switch button.on{background:#2563eb;color:#fff;cursor:default}
+@media (max-width:720px){.nbc-mode-switch{height:26px;font-size:10px}.nbc-mode-switch button{padding:0 6px}}
+`,
+    }));
+  }
   const box = document.createElement('div');
-  Object.assign(box.style, {
-    position: 'fixed', right: '130px', bottom: '80px', zIndex: 60, display: 'flex',
-    font: '12px system-ui, sans-serif', border: '1px solid #2a3142', borderRadius: '6px',
-    overflow: 'hidden', background: 'rgba(15,19,28,.9)',
-  });
+  box.className = 'nbc-mode-switch';
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', 'เลือกแหล่งข้อมูลกราฟ');
   for (const [id, m] of Object.entries(MODES)) {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = m.label;
     b.title = id === 'binance' ? 'ข้อมูลคริปโต/ทองคำฟรีจาก Binance — ไม่ต้องติดตั้งอะไรเพิ่ม' : 'โหมด MetaTrader 5 (ต้องรัน backend บนเครื่องตัวเอง)';
     const on = id === mode;
-    b.style.cssText = `padding:4px 10px;border:0;cursor:${on ? 'default' : 'pointer'};font:inherit;` +
-      `background:${on ? '#2563eb' : 'transparent'};color:${on ? '#fff' : '#94a3b8'}`;
+    if (on) b.className = 'on';
     b.onclick = () => { if (!on) { localStorage.setItem(KEY, id); location.reload(); } };
     box.append(b);
   }
-  document.body.append(box);
+  (container || getTopBarSlot()).append(box);
+  mountFeedbackLink();
+  return box;
+}
 
-  // Minimal feedback link placed cleanly above Vela's bottom range bar (1D 7D 1M ... ทั้งหมด)
-  // and clear of the left drawing toolbar, shifting automatically when the Quant sidebar opens.
+/** Minimal feedback link (mounted independently while the MT5/Binance switch is hidden). */
+export function mountFeedbackLink() {
+  if (document.getElementById('nbc-feedback-link')) return null;
+  // Placed clear of the left drawing toolbar, shifting automatically when the Quant sidebar opens.
   if (!document.getElementById('nbc-feedback-css')) {
     document.head.append(Object.assign(document.createElement('style'), {
       id: 'nbc-feedback-css',
@@ -74,10 +90,11 @@ export function mountModeToggle(mode) {
     }));
   }
   const a = document.createElement('a');
+  a.id = 'nbc-feedback-link';
   a.className = 'nbc-feedback';
   a.textContent = 'ส่งความคิดเห็น / แจ้งปัญหา';
   a.href = 'mailto:contact@nextbrainth.com?subject=Feedback%20-%20NextBrain%20Chart';
   a.title = 'contact@nextbrainth.com';
   document.body.append(a);
-  return box;
+  return a;
 }

@@ -39,6 +39,7 @@ export async function fetchCreditBalance({ signal, fetchImpl = fetch } = {}) {
     return {
       balance: Math.max(0, raw),
       userId: data?.user_id ?? getClientId(),
+      isAdmin: Boolean(data?.is_admin),
     };
   } catch {
     return null;

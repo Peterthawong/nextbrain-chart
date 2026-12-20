@@ -636,6 +636,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     mode = body.mode if body.mode in {"smc", "ict"} else "smc"
     user_key = _extract_user_key(request, body.client_id)
     billing_user_id = billing.resolve_user_id(request, client_id=body.client_id)
+    is_admin = billing.is_admin_user(billing_user_id)
 
     structure: dict[str, Any] | None = body.structure if isinstance(body.structure, dict) and body.structure else None
     if structure is None:
@@ -671,6 +672,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
             "cache_key": cache_key,
             "charged_source": "cache",
             "credit_balance": ai_store.get_balance(billing_user_id),
+            "is_admin": is_admin,
             **snap,
         }
 
@@ -680,13 +682,15 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
             detail="ระบบโควตาฟรี AI ยังไม่ได้ตั้งค่าคีย์โมเดลบนเซิร์ฟเวอร์ — ใส่ API Key ของคุณเองเพื่อใช้งานได้ทันที หรือใช้โซนจาก SMC Engine ต่อได้ฟรี",
         )
 
-    # Charge source: purchased ledger credit first (if any), otherwise the 15/day free quota.
-    # Deduction happens only for non-cached LLM calls; on LLM failure the credit/quota is refunded.
+    # Charge source: ADMIN_USER_IDS bypass everything; otherwise purchased ledger credit first,
+    # then the 15/day free quota. Cache hits never reach this block.
     request_id = uuid.uuid4().hex
     charged_source = ""
     credit_ref = f"ai_explain:{cache_key}"
     credit_balance_before = ai_store.get_balance(billing_user_id)
-    if credit_balance_before >= 1 and ai_store.deduct_credit(
+    if is_admin:
+        charged_source = "admin"
+    elif credit_balance_before >= 1 and ai_store.deduct_credit(
         billing_user_id,
         credit_ref,
         f"ai_explain:{request_id}",
@@ -701,6 +705,8 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
                     "code": "quota_exhausted",
                     "message": QUOTA_EXHAUSTED_MESSAGE,
                     "credit_balance": ai_store.get_balance(billing_user_id),
+                    "quota_limit": FREE_QUOTA_LIMIT,
+                    "quota_remaining": 0,
                     **snap,
                 },
             )
@@ -722,13 +728,13 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     except HTTPException:
         if charged_source == "credit":
             ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
-        else:
+        elif charged_source == "free_quota":
             _quota_refund(user_key)
         raise
     except Exception:  # noqa: BLE001 - never charge a credit on unexpected failure
         if charged_source == "credit":
             ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
-        else:
+        elif charged_source == "free_quota":
             _quota_refund(user_key)
         log.exception("Free AI explanation failed unexpectedly")
         raise HTTPException(status_code=502, detail="อธิบายโครงสร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง") from None
@@ -751,5 +757,6 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         "cache_key": cache_key,
         "charged_source": charged_source,
         "credit_balance": ai_store.get_balance(billing_user_id),
+        "is_admin": is_admin,
         **snap,
     }

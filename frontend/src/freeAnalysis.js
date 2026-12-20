@@ -114,6 +114,7 @@ export async function runStructureExplanation({ structureInfo, onQuota, signal }
     quotaLimit: typeof data.quota_limit === 'number' ? data.quota_limit : null,
     creditBalance: typeof data.credit_balance === 'number' ? data.credit_balance : null,
     chargedSource: data.charged_source || null,
+    isAdmin: Boolean(data.is_admin),
   };
 }
 

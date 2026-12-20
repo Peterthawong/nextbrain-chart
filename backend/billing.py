@@ -64,6 +64,16 @@ def omise_configured() -> bool:
     return bool(cfg["secret_key"])
 
 
+def admin_user_ids() -> set[str]:
+    """Comma-separated owner/family user_ids from env ADMIN_USER_IDS (bypass AI deductions)."""
+    raw = _env("ADMIN_USER_IDS")
+    return {part.strip() for part in raw.split(",") if part.strip()}
+
+
+def is_admin_user(user_id: str | None) -> bool:
+    return bool(user_id) and str(user_id).strip() in admin_user_ids()
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -270,6 +280,7 @@ async def billing_balance(
         "balance": balance,
         "credit_balance": balance,
         "credits": balance,
+        "is_admin": is_admin_user(uid),
     }
 
 

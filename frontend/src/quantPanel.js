@@ -16,15 +16,15 @@ import { createTradePlanCalculator } from './tradePlanCalculator.js';
 import { clearAiDrawings, getCandles, addPosition } from './aiTools.js';
 import { fetchCreditBalance, openPromptPayModal } from './billing.js';
 import { createUserIdRow } from './userId.js';
+import { getTopBarSlot } from './topBar.js';
+import { isProMode } from './proMode.js';
 
 const css = `
-.nbq-toggle{position:fixed;right:278px;bottom:80px;z-index:60;padding:4px 11px;font:12px system-ui,sans-serif;color:#e2e8f0;background:rgba(15,19,28,.92);border:1px solid #3b4b6b;border-radius:6px;cursor:pointer;display:flex;align-items:center;gap:5px;transition:background .15s,border-color .15s}
-.nbq-toggle:hover{background:#1a2234;border-color:#60a5fa}
+.nbq-toggle{padding:0 8px}
 .nbq-toggle.active{background:#2563eb;border-color:#2563eb;color:#fff}
 .nbq-toggle .nbq-dot{width:6px;height:6px;border-radius:50%;background:#64748b}
 .nbq-toggle .nbq-dot.ready{background:#22c55e}
 .nbq-toggle.active .nbq-dot.ready{background:#bbf7d0}
-@media (max-width:720px){.nbq-toggle{right:12px;bottom:114px}}
 @media (min-width:960px){body.nbq-open #app{margin-left:340px;width:calc(100% - 340px)}}
 
 .nbq-side{position:fixed;left:0;top:0;bottom:0;width:340px;max-width:100vw;z-index:64;display:none;flex-direction:column;background:#0f131c;color:#cbd5e1;border-right:1px solid #2a3142;box-shadow:6px 0 24px #0009;font:12px/1.45 system-ui,-apple-system,sans-serif}
@@ -130,6 +130,7 @@ export function mountQuantPanel(ws) {
     return e;
   };
 
+  const proMode = isProMode(); // ?pro=1 owner/family mode; normal customers have no BYOK/MT5 UI
   let config = loadQuantConfig();
   let isOpen = false;
   let running = false;
@@ -144,7 +145,7 @@ export function mountQuantPanel(ws) {
   let pickUnsub = null;
   let activePick = null;
 
-  const hasKey = () => Boolean((config.keys?.[config.provider] ?? '').trim());
+  const hasKey = () => proMode && Boolean((config.keys?.[config.provider] ?? '').trim());
 
   const getChartInfo = () => {
     try {
@@ -158,7 +159,7 @@ export function mountQuantPanel(ws) {
   // ---- Toggle button ("✨ Quant")
   const dot = el('span', { className: 'nbq-dot' });
   const toggleBtn = el('button', {
-    className: 'nbq-toggle',
+    className: 'nbc-top-btn nbq-toggle',
     type: 'button',
     title: 'เปิด/ปิด NextBrain Quant V1.0 (Deterministic SMC + Trade Plan Calculator)',
   }, dot, document.createTextNode('✨ Quant'));
@@ -166,11 +167,12 @@ export function mountQuantPanel(ws) {
   // ---- Sidebar shell
   const badge = el('div', { className: 'nbq-badge' });
   const cfgBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'ตั้งค่า API Key (BYOK)', textContent: '⚙' });
+  if (!proMode) cfgBtn.style.display = 'none'; // BYOK settings hidden for normal customers
   const clearBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'ล้างข้อความ', textContent: '🗑' });
   const closeBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'พับแผง Quant', textContent: '×' });
   const header = el('div', { className: 'nbq-head' },
     el('div', { className: 'nbq-title' }, el('b', { textContent: '✨ NextBrain Quant' }), badge),
-    el('div', { className: 'nbq-hbtns' }, cfgBtn, clearBtn, closeBtn),
+    el('div', { className: 'nbq-hbtns' }, ...(proMode ? [cfgBtn] : []), clearBtn, closeBtn),
   );
 
   // ---- Analysis mode toggle (SMC default / ICT Pro), persisted in localStorage
@@ -222,7 +224,9 @@ export function mountQuantPanel(ws) {
     } else if (hasKey()) {
       explainBtn.title = `ใช้ API Key ${PROVIDERS[config.provider]?.label ?? 'BYOK'} ของคุณเอง (ไม่หักเครดิตฟรี)`;
     } else {
-      explainBtn.title = 'ส่งเฉพาะ JSON จาก SMC Engine ให้ AI สรุปเป็นภาษาไทย (1 เครดิต · ถ้า cache hit ไม่หักเครดิต)';
+      explainBtn.title = proMode
+        ? 'ส่งเฉพาะ JSON จาก SMC Engine ให้ AI สรุปเป็นภาษาไทย (1 เครดิต · ถ้า cache hit ไม่หักเครดิต)'
+        : 'ส่งเฉพาะ JSON จาก SMC Engine ให้ AI สรุปเป็นภาษาไทย (1 เครดิต · ถ้า cache hit ไม่หักเครดิต)';
     }
   };
   const selectMode = (mode) => {
@@ -259,6 +263,7 @@ export function mountQuantPanel(ws) {
 
   // ---- Credit balance + top-up button (99 THB / 60 credits / 12 months)
   let creditBalance = 0;
+  let creditIsAdmin = false;
   let topUpModal = null;
   const creditBalanceEl = el('b', { textContent: '0' });
   const topUpBtn = el('button', {
@@ -271,7 +276,15 @@ export function mountQuantPanel(ws) {
     el('span', {}, document.createTextNode('เครดิตคงเหลือ: '), creditBalanceEl),
     topUpBtn,
   );
-  const syncCreditUI = () => { creditBalanceEl.textContent = String(creditBalance); };
+  const syncCreditUI = () => {
+    if (creditIsAdmin) {
+      creditBalanceEl.textContent = 'ไม่จำกัด (ADMIN)';
+      topUpBtn.style.display = 'none';
+    } else {
+      creditBalanceEl.textContent = String(creditBalance);
+      topUpBtn.style.display = '';
+    }
+  };
   const applyCreditBalance = (value) => {
     if (typeof value === 'number' && Number.isFinite(value)) {
       creditBalance = Math.max(0, value);
@@ -280,7 +293,10 @@ export function mountQuantPanel(ws) {
   };
   async function refreshCreditBalance() {
     const res = await fetchCreditBalance();
-    if (res) applyCreditBalance(res.balance);
+    if (res) {
+      creditIsAdmin = Boolean(res.isAdmin);
+      applyCreditBalance(res.balance);
+    }
   }
   topUpBtn.onclick = () => {
     if (topUpModal) { try { topUpModal.close(); } catch { /* ignore */ } }
@@ -302,7 +318,12 @@ export function mountQuantPanel(ws) {
     creditBar,
     quotaBar,
     quotaExhausted,
-    el('div', { className: 'nbq-foot-note', textContent: 'โซนจาก SMC Engine ฟรี 100% · AI อธิบายเป็นทางเลือก 1 เครดิต/ครั้ง (cache hit ไม่หัก) · BYOK ไม่จำกัด' }),
+    el('div', {
+      className: 'nbq-foot-note',
+      textContent: proMode
+        ? 'โซนจาก SMC Engine ฟรี 100% · AI อธิบายเป็นทางเลือก 1 เครดิต/ครั้ง (cache hit ไม่หัก) · BYOK ไม่จำกัด'
+        : 'โซนจาก SMC Engine ฟรี 100% · AI อธิบายเป็นทางเลือก 1 เครดิต/ครั้ง (cache hit ไม่หัก)',
+    }),
   );
 
   const syncDot = () => { dot.classList.toggle('ready', hasKey() || quota.remaining > 0); };
@@ -313,7 +334,9 @@ export function mountQuantPanel(ws) {
     quotaText.textContent = `โควตาฟรีวันนี้: ${quota.remaining}/${quota.limit}`;
     quotaBar.title = byok
       ? 'ใช้ API Key ของคุณเอง (BYOK) — ไม่จำกัดเครดิต'
-      : 'AI อธิบายโครงสร้าง 1 เครดิต/ครั้ง (cache hit ไม่หัก) — ใส่ API Key ของคุณเองเพื่อใช้แบบไม่จำกัด';
+      : proMode
+        ? 'AI อธิบายโครงสร้าง 1 เครดิต/ครั้ง (cache hit ไม่หัก) — ใส่ API Key ของคุณเองเพื่อใช้แบบไม่จำกัด'
+        : 'AI อธิบายโครงสร้าง 1 เครดิต/ครั้ง (cache hit ไม่หัก) — เติมเครดิตได้ที่ปุ่มด้านบน';
     syncDot();
     updateExplainState();
   };
@@ -406,7 +429,9 @@ export function mountQuantPanel(ws) {
     if (!hasKey()) {
       box.append(el('div', {
         style: 'margin-top:6px;color:#fbbf24',
-        textContent: `${PROVIDERS[config.provider]?.label ?? 'AI'} ยังไม่มี API Key — ใช้ SMC Engine ฟรี และ AI อธิบายได้ 15 เครดิต/วัน หรือกด ⚙ เพื่อใส่คีย์ของคุณเอง`,
+        textContent: proMode
+          ? `${PROVIDERS[config.provider]?.label ?? 'AI'} ยังไม่มี API Key — ใช้ SMC Engine ฟรี และ AI อธิบายได้ 15 เครดิต/วัน หรือกด ⚙ เพื่อใส่คีย์ของคุณเอง`
+          : 'ใช้ SMC Engine ฟรี และ AI อธิบายได้ 15 เครดิต/วัน (หรือเติม 60 เครดิต 99 บาท)',
       }));
     }
     msgs.replaceChildren(box);
@@ -497,6 +522,7 @@ export function mountQuantPanel(ws) {
       });
       calcDrawingId = d.id;
       calcChart = chart;
+      window.dispatchEvent(new CustomEvent('nbc:ai-drawings-changed'));
       return d;
     } catch (err) {
       console.warn('[tradePlan] draw failed', err?.message || err);
@@ -514,7 +540,15 @@ export function mountQuantPanel(ws) {
     }
     calcDrawingId = null;
     calcChart = null;
+    window.dispatchEvent(new CustomEvent('nbc:ai-drawings-changed'));
   }
+
+  const onAiDrawingsCleared = () => {
+    structureDrawingIds.length = 0;
+    calcDrawingId = null;
+    calcChart = null;
+  };
+  window.addEventListener('nbc:ai-drawings-cleared', onAiDrawingsCleared);
 
   function stopPricePick() {
     if (pickUnsub) { try { pickUnsub(); } catch { /* ignore */ } }
@@ -601,6 +635,7 @@ export function mountQuantPanel(ws) {
         drawingIds: [...res.drawingIds],
       };
       progress.remove();
+      window.dispatchEvent(new CustomEvent('nbc:ai-drawings-changed'));
       addMessage(
         'assistant',
         buildStructureSummary(lastStructure),
@@ -644,13 +679,16 @@ export function mountQuantPanel(ws) {
       }
       progress.remove();
       if (!byok) {
+        if (res.isAdmin) { creditIsAdmin = true; syncCreditUI(); }
         if (typeof res.creditBalance === 'number') applyCreditBalance(res.creditBalance);
         else void refreshCreditBalance();
       }
       const prefix = res.cached ? '⚡ ผลจาก Cache (ไม่หักเครดิต)\n' : '';
       const charged = byok
         ? `BYOK ${PROVIDERS[config.provider]?.label ?? ''} (ไม่หักเครดิต)`
-        : res.chargedSource === 'credit' ? 'ใช้ 1 เครดิตจากกระเป๋า' : 'ใช้โควตาฟรีรายวัน 1 ครั้ง';
+        : (res.isAdmin || res.chargedSource === 'admin')
+          ? 'บัญชี ADMIN (ไม่หักเครดิต)'
+          : res.chargedSource === 'credit' ? 'ใช้ 1 เครดิตจากกระเป๋า' : 'ใช้โควตาฟรีรายวัน 1 ครั้ง';
       const meta = `AI อธิบาย · ${charged}${res.cached ? ' · Cache hit' : ''}`;
       addMessage('assistant', prefix + res.text, meta);
     } catch (err) {
@@ -689,7 +727,7 @@ export function mountQuantPanel(ws) {
   };
 
   const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' },
-    header, modeBar, stepActions, calculator.element, cfgBox, msgs, footer,
+    header, modeBar, stepActions, calculator.element, ...(proMode ? [cfgBox] : []), msgs, footer,
   );
 
   // ---- Open/close and header actions
@@ -722,7 +760,8 @@ export function mountQuantPanel(ws) {
   renderModeUI();
   syncQuotaUI();
   syncCreditUI();
-  document.body.append(toggleBtn, sidebar);
+  getTopBarSlot().append(toggleBtn);
+  document.body.append(sidebar);
   updateBadge();
   if (!hasKey()) void refreshQuota();
   void refreshCreditBalance();
@@ -740,6 +779,7 @@ export function mountQuantPanel(ws) {
       abortCtrl?.abort();
       try { topUpModal?.close(); } catch { /* ignore */ }
       removeCalcDrawing();
+      window.removeEventListener('nbc:ai-drawings-cleared', onAiDrawingsCleared);
       document.body.classList.remove('nbq-open');
       toggleBtn.remove();
       sidebar.remove();

@@ -3,12 +3,14 @@
  * Links point to the static /terms and /privacy pages in frontend/public/.
  */
 const CSS = `
-.nbc-legal-footer{position:fixed;left:50%;bottom:6px;transform:translateX(-50%);z-index:59;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 24px);padding:4px 12px;font:10.5px system-ui,-apple-system,sans-serif;color:#64748b;background:rgba(11,14,20,.88);border:1px solid rgba(42,49,66,.55);border-radius:999px;box-shadow:0 2px 10px #0005;backdrop-filter:blur(4px)}
+body.nbc-has-legal-footer #app{height:calc(100% - 26px)}
+.nbc-legal-footer{position:fixed;left:0;right:0;bottom:0;height:26px;z-index:59;display:flex;align-items:center;gap:10px;flex-wrap:nowrap;justify-content:center;padding:0 12px;overflow:hidden;font:10.5px system-ui,-apple-system,sans-serif;color:#64748b;background:#0b0e14;border-top:1px solid #1e2536}
 .nbc-legal-footer a{color:#94a3b8;text-decoration:none;white-space:nowrap}
 .nbc-legal-footer a:hover{color:#e2e8f0;text-decoration:underline}
 .nbc-legal-footer .nbc-legal-sep{color:#334155}
-@media (min-width:960px){body.nbq-open .nbc-legal-footer{left:calc(50% + 170px)}}
-@media (max-width:720px){.nbc-legal-footer{bottom:4px;gap:7px;padding:3px 9px;font-size:9.5px}}
+.nbc-legal-footer .nbc-legal-copy{white-space:nowrap}
+@media (max-width:720px){.nbc-legal-footer{gap:7px;padding:0 8px;font-size:9.5px}}
+@media (max-width:480px){.nbc-legal-footer .nbc-legal-copy,.nbc-legal-footer .nbc-legal-sep:last-of-type{display:none}}
 `;
 
 export function mountLegalFooter() {
@@ -28,8 +30,10 @@ export function mountLegalFooter() {
   const terms = Object.assign(document.createElement('a'), { href: '/terms', textContent: 'ข้อตกลงการใช้บริการ' });
   const sep2 = Object.assign(document.createElement('span'), { className: 'nbc-legal-sep', textContent: '·' });
   const privacy = Object.assign(document.createElement('a'), { href: '/privacy', textContent: 'นโยบายความเป็นส่วนตัว' });
-  const copy = Object.assign(document.createElement('span'), { textContent: '© 2569 Next Brain Chart' });
+  const copy = Object.assign(document.createElement('span'), { className: 'nbc-legal-copy', textContent: '© 2569 Next Brain Chart' });
   footer.append(home, sep1, terms, sep2, privacy, copy);
+  document.body.classList.add('nbc-has-legal-footer');
   document.body.append(footer);
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 40);
   return footer;
 }

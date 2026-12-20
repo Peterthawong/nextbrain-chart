@@ -4,9 +4,11 @@
  * and conditionally shows the IC Markets IB link only when VITE_IC_PARTNERS_URL is configured.
  */
 import { getIcPartnersUrl } from './partnerLink.js';
+import { getTopBarSlot } from './topBar.js';
+import { isProMode } from './proMode.js';
 
 const css = `
-.nbc-trans-badge{position:fixed;top:7px;right:12px;z-index:62;padding:4px 9px;font:11px system-ui,sans-serif;color:#93c5fd;background:rgba(15,19,28,.92);border:1px solid #2b4a78;border-radius:6px;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.nbc-trans-badge{height:28px;padding:0 9px;display:inline-flex;align-items:center;justify-content:center;font:11px/1 system-ui,sans-serif;color:#93c5fd;background:rgba(15,19,28,.92);border:1px solid #2b4a78;border-radius:6px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
 .nbc-trans-badge:hover{background:#172554;border-color:#60a5fa;color:#fff}
 .nbc-trans-overlay{position:fixed;inset:0;z-index:120;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(2,6,16,.72);backdrop-filter:blur(2px)}
 .nbc-trans-overlay.open{display:flex}
@@ -24,7 +26,7 @@ const css = `
 .nbc-trans-ib p{margin:0 0 6px;color:#bfdbfe}
 .nbc-trans-ib a{display:inline-block;padding:4px 10px;font-size:12px;color:#fff;background:#2563eb;border-radius:5px;text-decoration:none}
 .nbc-trans-ib a:hover{background:#1d4ed8}
-@media (max-width:720px){.nbc-trans-badge{top:6px;right:8px;font-size:10px;padding:3px 7px}}
+@media (max-width:720px){.nbc-trans-badge{height:26px;font-size:10px;padding:0 7px}}
 `;
 
 const SECTIONS = [
@@ -35,11 +37,13 @@ const SECTIONS = [
   {
     title: 'คีย์ของคุณ อยู่ในเครื่องคุณ (BYOK)',
     body: 'API Key ที่คุณใส่เองจะถูกเก็บไว้เฉพาะใน Browser (localStorage) เราไม่เก็บและไม่แอบดู',
+    proOnly: true,
   },
   {
     title: 'cTrader Read-only',
     body: 'เชื่อมต่อเพื่อดึงกราฟและดูข้อมูลเท่านั้น ไม่มีสิทธิ์กดเปิด/ปิดออเดอร์แทนคุณ',
     status: 'สถานะ: กำลังรอ Spotware อนุมัติ',
+    proOnly: true,
   },
 ];
 
@@ -82,7 +86,9 @@ export function mountTransparencyBadge() {
   head.append(title, closeBtn);
   modal.append(head);
 
+  const proMode = isProMode();
   for (const section of SECTIONS) {
+    if (section.proOnly && !proMode) continue; // hide BYOK / cTrader from normal customer UI
     const item = Object.assign(document.createElement('div'), { className: 'nbc-trans-item' });
     const b = Object.assign(document.createElement('b'), { textContent: section.title });
     if (section.status) {
@@ -129,7 +135,8 @@ export function mountTransparencyBadge() {
   const onKey = (e) => { if (e.key === 'Escape' && overlay.classList.contains('open')) close(); };
   document.addEventListener('keydown', onKey);
 
-  document.body.append(badge, overlay);
+  getTopBarSlot().append(badge);
+  document.body.append(overlay);
 
   return {
     open,
