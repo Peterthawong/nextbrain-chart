@@ -46,6 +46,35 @@ def test_failed_ai_call_returns_the_free_quota(client, explain, llm, error):
     assert client.get("/api/ai/quota?client_id=user-1").json()["quota_remaining"] == 15
 
 
+def test_cancelled_request_returns_the_credit(monkeypatch, engine_result, buy):
+    """The customer closed the page before the AI answered."""
+    import asyncio
+
+    import httpx
+    import main
+    buy("user-1")
+
+    async def run():
+        started = asyncio.Event()
+
+        async def never_answers(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(main, "_call_free_llm", never_answers)
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            job = asyncio.create_task(c.post("/api/ai/analyze", json={
+                "symbol": "X", "timeframe": "15", "structure": engine_result, "client_id": "user-1"}))
+            await started.wait()
+            assert ai_store.get_balance("user-1") == 59
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(run())
+    assert ai_store.get_balance("user-1") == 60
+
+
 def test_free_quota_stops_at_15(explain, llm, engine_result):
     start = engine_result["last_candle_timestamp"]
     codes = [

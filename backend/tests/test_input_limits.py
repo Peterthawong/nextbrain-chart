@@ -260,3 +260,13 @@ def test_health_stays_responsive_during_real_engine_work():
 
     waits = asyncio.run(run())
     assert waits and max(waits) < 1
+
+
+def test_rejected_engine_job_does_not_use_up_a_place(monkeypatch):
+    def closed(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(main._engine_pool, "submit", closed)
+    with pytest.raises(RuntimeError):
+        asyncio.run(main._run_engine([]))
+    assert main._engine_pending == 0
