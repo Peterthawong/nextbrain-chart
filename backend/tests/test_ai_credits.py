@@ -62,3 +62,23 @@ def test_unconfigured_ai_does_not_charge(client, explain, llm, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     assert explain().status_code == 503
     assert client.get("/api/ai/quota?client_id=user-1").json()["quota_remaining"] == 15
+
+
+def test_candles_can_replace_the_structure(client, llm, candles):
+    res = client.post("/api/ai/analyze", json={
+        "symbol": "binance:BTCUSDT", "timeframe": "15", "candles": candles, "client_id": "user-1",
+    })
+    assert res.status_code == 200
+    assert res.json()["last_candle_timestamp"] == candles[-1]["time"]
+
+
+def test_answers_for_smc_and_ict_are_separate(explain, llm):
+    explain(mode="smc")
+    assert explain(mode="ict").json()["cached"] is False
+
+
+def test_cached_answer_expires(explain, llm, monkeypatch):
+    explain()
+    now = ai_store.time.time()
+    monkeypatch.setattr(ai_store.time, "time", lambda: now + 16 * 60)
+    assert explain().json()["cached"] is False

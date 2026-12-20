@@ -15,13 +15,18 @@ def test_result_has_every_field_the_chart_uses(candles):
     assert result["candle_count"] == 300
     assert result["last_candle_timestamp"] == candles[-1]["time"]
     assert result["bias"] in {"bullish", "bearish", "neutral"}
-    for key in ("swings", "structure", "order_blocks", "liquidity_sweeps", "drawings"):
+    for key in ("swings", "structure", "fvgs", "order_blocks", "liquidity_sweeps", "drawings"):
         assert result[key], key
 
 
 def test_bullish_gap_between_first_and_third_candle():
     gap, = smc_engine.find_fvgs([bar(1, 9, 10, 8, 9.5), bar(2, 10, 14, 10, 14), bar(3, 14, 15, 12, 14)])
     assert (gap["direction"], gap["bottom"], gap["top"], gap["time"]) == ("bullish", 10, 12, 120_000)
+
+
+def test_bearish_gap_is_the_mirror_image():
+    gap, = smc_engine.find_fvgs([bar(1, 14, 15, 12, 14), bar(2, 14, 14, 10, 10), bar(3, 9.5, 10, 8, 9)])
+    assert (gap["direction"], gap["bottom"], gap["top"]) == ("bearish", 10, 12)
 
 
 def test_swing_high_needs_two_lower_candles_on_each_side():

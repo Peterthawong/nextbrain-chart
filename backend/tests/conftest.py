@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -11,6 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+os.environ["FRONTEND_ORIGIN"] = "http://localhost:5173"  # read once, when main is imported
 
 import billing  # noqa: E402
 import main  # noqa: E402
@@ -38,9 +41,9 @@ class FakeOmise:
             }
             return self.charges[charge_id]
         charge_id = path.rsplit("/", 1)[1]
-        return self.charges.get(charge_id) or {
-            "id": charge_id, "paid": True, "status": "successful", "amount": 9900, "currency": "THB",
-        }
+        if charge_id not in self.charges:
+            raise billing.BillingError("charge was not found")
+        return self.charges[charge_id]
 
     def pay(self, charge_id, **overrides):
         self.charges[charge_id].update({"paid": True, "status": "successful", **overrides})
@@ -65,7 +68,9 @@ def isolated_env(monkeypatch, tmp_path):
     monkeypatch.setenv("OMISE_WEBHOOK_SECRET", base64.b64encode(WEBHOOK_SECRET).decode())
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key-for-tests")
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "true")
-    for name in ("ADMIN_USER_IDS", "CTRADER_ENABLED", "API_DOCS_ENABLED"):
+    # A developer's backend/.env must not change the result.
+    for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER",
+                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     main._quota_usage.clear()
     yield
