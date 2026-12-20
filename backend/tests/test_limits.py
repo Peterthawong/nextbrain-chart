@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import ai_store
 import auth
+import credit_jobs
 import db
 import httpx
 import limits
@@ -251,6 +252,11 @@ def test_purge_deletes_only_what_is_old(monkeypatch):
         days.append(limits.free_reserve(wanted))
     monkeypatch.setattr(limits.time, "time", lambda: now)
 
+    with db.connect() as conn:
+        for job, state in (("done", "done"), ("stuck", "pending")):
+            conn.execute("INSERT INTO ai_jobs (id, user_id, cache_key, status, created_at) VALUES (?, 'u', ?, ?, ?)",
+                         (job, job, state, now))
+
     def left(sql):
         with db.connect() as conn:
             return [tuple(dict(r).values())[0] for r in conn.execute(sql).fetchall()]
@@ -264,24 +270,29 @@ def test_purge_deletes_only_what_is_old(monkeypatch):
     limits.purge()
     for table in ("usage_counters", "sessions", "llm_usage"):
         assert left(f"SELECT COUNT(*) AS n FROM {table}") == [0]
+    assert left("SELECT id FROM ai_jobs") == ["stuck"]  # still owed to the customer
 
 
-def test_purge_runs_at_start_and_survives_errors(monkeypatch):
+def test_housekeeping_runs_at_start_and_survives_errors(monkeypatch):
     calls = []
 
-    def failing():
-        calls.append(1)
-        raise db.StoreError("down")
+    def failing(name):
+        def run():
+            calls.append(name)
+            raise db.StoreError("down")
+        return run
 
-    monkeypatch.setattr(limits, "purge", failing)
-    monkeypatch.setattr(limits, "PURGE_EVERY_SECONDS", 0.01)
+    monkeypatch.setattr(limits, "purge", failing("purge"))
+    monkeypatch.setattr(credit_jobs, "refund_stale", failing("refund"))
+    monkeypatch.setattr(main, "HOUSEKEEPING_SECONDS", 0.01)
+    monkeypatch.setattr(main, "PURGE_EVERY", 3)
 
     async def run():
         async with main._lifespan(main.app):
             await asyncio.sleep(0.2)
 
     asyncio.run(run())
-    assert len(calls) > 2
+    assert calls[:6] == ["refund", "purge", "refund", "refund", "refund", "purge"]
 
 
 # --- Rate limits ---

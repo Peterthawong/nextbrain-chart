@@ -21,4 +21,4 @@ except db.StoreError as exc:
 finally:
     db.close()
 print(json.dumps(report, indent=2))
-sys.exit(1 if report["paid_without_credits"] or report["credits_without_payment"] or report["users_below_zero"] else 0)
+sys.exit(1 if any(report[name] for name in ai_store.INTEGRITY_ERRORS) else 0)

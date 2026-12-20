@@ -826,7 +826,8 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
         ? `BYOK ${PROVIDERS[config.provider]?.label ?? ''} (ไม่หักเครดิต)`
         : (res.isAdmin || res.chargedSource === 'admin')
           ? 'บัญชี ADMIN (ไม่หักเครดิต)'
-          : res.chargedSource === 'credit' ? 'ใช้ 1 เครดิตจากกระเป๋า' : 'ใช้โควตาฟรีรายวัน 1 ครั้ง';
+          : res.chargedSource === 'credit' ? 'ใช้ 1 เครดิตจากกระเป๋า'
+            : res.cached || res.chargedSource === 'refunded' ? 'ไม่หักเครดิต' : 'ใช้โควตาฟรีรายวัน 1 ครั้ง';
       const meta = `AI อธิบาย · ${charged}${res.cached ? ' · Cache hit' : ''}`;
       addMessage('assistant', prefix + res.text, meta);
     } catch (err) {

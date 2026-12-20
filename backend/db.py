@@ -92,6 +92,15 @@ CREATE TABLE IF NOT EXISTS usage_counters (
     used INTEGER NOT NULL,
     PRIMARY KEY (day, counter)
 );
+CREATE TABLE IF NOT EXISTS ai_jobs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_jobs_pending ON ai_jobs(user_id, cache_key) WHERE status = 'pending';
 """
 
 # Applied in order, once each. Never edit an entry that has reached a real database: add a new one.
@@ -170,6 +179,18 @@ POSTGRES_MIGRATIONS: list[str] = [
         used INTEGER NOT NULL CHECK (used >= 0),
         PRIMARY KEY (day, counter)
     );
+    """,
+    """
+    CREATE TABLE ai_jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        cache_key TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'done', 'refunded')),
+        created_at DOUBLE PRECISION NOT NULL,
+        finished_at DOUBLE PRECISION
+    );
+    CREATE UNIQUE INDEX idx_ai_jobs_pending ON ai_jobs(user_id, cache_key) WHERE status = 'pending';
+    CREATE INDEX idx_ai_jobs_created_at ON ai_jobs(created_at);
     """,
 ]
 
@@ -322,6 +343,14 @@ def connect(migrate: bool = True) -> Any:
     if _live_payments():
         raise StoreError("DATABASE_URL is missing while a live Omise key is configured")
     return _sqlite()
+
+
+def require_current_schema() -> None:
+    """For scripts: raise unless the PostgreSQL schema is the one this code expects. Changes nothing."""
+    with connect(migrate=False) as conn:
+        found = conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()["version"]
+    if found != len(POSTGRES_MIGRATIONS):
+        raise StoreError(f"Database schema is version {found}, this code needs {len(POSTGRES_MIGRATIONS)}")
 
 
 def close() -> None:

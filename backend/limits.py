@@ -6,7 +6,6 @@ Rate limits   counted in this process. Enough to stop a flood from one address o
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import ipaddress
 import logging
@@ -30,8 +29,7 @@ log = logging.getLogger("nextbrain-limits")
 QUOTA_TZ = timezone(timedelta(hours=7))
 FREE_PER_PERSON = 15
 EVERYONE = "everyone"
-LLM_USAGE_DAYS = 90  # as promised in the privacy policy
-PURGE_EVERY_SECONDS = 3600
+USAGE_LOG_DAYS = 90  # as promised in the privacy policy
 
 
 @lru_cache
@@ -164,16 +162,8 @@ def purge() -> None:
     with db.connect() as conn:
         conn.execute("DELETE FROM usage_counters WHERE day < ?", (yesterday,))
         conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-        conn.execute("DELETE FROM llm_usage WHERE created_at < ?", (now - LLM_USAGE_DAYS * 24 * 3600,))
-
-
-async def purge_forever() -> None:
-    while True:
-        try:
-            await db.run(purge)
-        except Exception:  # noqa: BLE001 - try again next time
-            log.exception("Deleting old data failed")
-        await asyncio.sleep(PURGE_EVERY_SECONDS)
+        conn.execute("DELETE FROM llm_usage WHERE created_at < ?", (now - USAGE_LOG_DAYS * 24 * 3600,))
+        conn.execute("DELETE FROM ai_jobs WHERE status <> 'pending' AND created_at < ?", (now - USAGE_LOG_DAYS * 24 * 3600,))
 
 
 # --- Rate limits ---

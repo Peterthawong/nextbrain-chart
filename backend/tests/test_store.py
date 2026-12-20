@@ -3,9 +3,10 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import ai_store
+import credit_jobs
 import db
 import pytest
-from conftest import balance, signed_in
+from conftest import balance, signed_in, spend
 
 
 def grant(user_id, credits=60, order="ord_1"):
@@ -20,20 +21,20 @@ def in_parallel(fn, count):
 
 def test_parallel_requests_cannot_spend_more_than_the_balance():
     grant("u", credits=5)
-    assert in_parallel(lambda i: ai_store.deduct_credit("u", "ref", f"key-{i}"), 16).count(True) == 5
+    assert in_parallel(lambda i: spend("u", f"key-{i}"), 16).count(True) == 5
     assert ai_store.get_balance("u") == 0
 
 
 def test_same_key_is_charged_once():
     grant("u")
-    assert all(in_parallel(lambda _: ai_store.deduct_credit("u", "ref", "one-key"), 8))
+    assert in_parallel(lambda _: spend("u", "one-key"), 8).count(True) == 1
     assert ai_store.get_balance("u") == 59
 
 
 def test_same_key_is_refunded_once():
     grant("u")
-    ai_store.deduct_credit("u", "ref", "one-key")
-    assert all(in_parallel(lambda _: ai_store.refund_credit("u", "one-key", "refund-key"), 8))
+    spend("u", "one-key")
+    assert in_parallel(lambda _: credit_jobs.refund("one-key"), 8).count(True) == 1
     assert ai_store.get_balance("u") == 60
 
 
@@ -53,7 +54,7 @@ def test_expired_credits_are_not_counted():
     ai_store.create_payment_order(order_id="o", user_id="u", omise_charge_id="c")
     ai_store.mark_order_paid_and_grant_credits("c", validity_months=-1)
     assert ai_store.get_balance("u") == 0
-    assert ai_store.deduct_credit("u", "ref", "key") is False
+    assert spend("u", "key") is False
 
 
 def set_expiry(order, expires_at):
@@ -67,7 +68,7 @@ def test_spent_credits_do_not_come_back_when_the_first_purchase_expires(monkeypa
     grant("u", credits=3, order="b")
     set_expiry("b", "2027-07-01T00:00:00+00:00")
     monkeypatch.setattr(ai_store, "_now_iso", lambda: "2026-12-20T00:00:00+00:00")
-    assert all(ai_store.deduct_credit("u", "ref", f"key-{i}") for i in range(5))
+    assert all(spend("u", f"key-{i}") for i in range(5))
     assert ai_store.get_balance("u") == 1
     monkeypatch.setattr(ai_store, "_now_iso", lambda: "2027-01-02T00:00:00+00:00")
     assert ai_store.get_balance("u") == 1
@@ -77,9 +78,9 @@ def test_credits_without_expiry_are_used_last(monkeypatch):
     grant("u", credits=1, order="a")
     set_expiry("a", None)
     grant("u", credits=1, order="b")
-    assert ai_store.deduct_credit("u", "ref", "key-1")
+    assert spend("u", "key-1")
     assert ai_store.recent_credit_ledger("u")[0]["expires_at"] is not None
-    assert ai_store.deduct_credit("u", "ref", "key-2")
+    assert spend("u", "key-2")
     assert ai_store.recent_credit_ledger("u")[0]["expires_at"] is None
     assert ai_store.get_balance("u") == 0
 
@@ -90,37 +91,35 @@ def test_a_negative_correction_counts_against_every_purchase():
     with db.connect() as conn:
         conn.execute("INSERT INTO credit_ledger (user_id, delta, reason, idempotency_key, created_at) "
                      "VALUES ('u', -9, 'correction', 'c', 0)")
-    assert in_parallel(lambda i: ai_store.deduct_credit("u", "ref", f"key-{i}"), 8).count(True) == 1
+    assert in_parallel(lambda i: spend("u", f"key-{i}"), 8).count(True) == 1
     assert ai_store.integrity_report()["ledger_sum"] == 0
 
 
 def test_refund_goes_back_to_the_purchase_it_came_from():
-    """Both requests share a ref_id, as two requests for the same chart do."""
     grant("u", credits=1, order="a")
     set_expiry("a", "2090-01-01T00:00:00+00:00")
     grant("u", credits=1, order="b")
     set_expiry("b", "2091-01-01T00:00:00+00:00")
-    ai_store.deduct_credit("u", "ref", "key-1")
-    ai_store.deduct_credit("u", "ref", "key-2")
-    assert ai_store.refund_credit("u", "key-1", "refund-1")
+    spend("u", "key-1")
+    spend("u", "key-2")
+    assert credit_jobs.refund("key-1")
     assert ai_store.recent_credit_ledger("u")[0]["expires_at"].startswith("2090")
 
 
 def test_nothing_is_refunded_without_a_deduction():
     grant("u")
-    assert ai_store.refund_credit("u", "never-charged", "refund") is False
-    ai_store.deduct_credit("u", "ref", "key-1")
-    assert ai_store.refund_credit("someone-else", "key-1", "refund") is False
-    assert (ai_store.get_balance("u"), ai_store.get_balance("someone-else")) == (59, 0)
+    assert credit_jobs.refund("never-charged") is False
+    assert ai_store.get_balance("u") == 60
 
 
 def test_integrity_report():
     grant("u")
-    ai_store.deduct_credit("u", "ref", "key")
+    spend("u", "key")
     ai_store.create_payment_order(order_id="unpaid", user_id="u", omise_charge_id="c2")
     assert ai_store.integrity_report() == {
-        "users": 0, "orders": 2, "paid_orders": 1, "paid_thb": 99, "ledger_rows": 2, "ledger_sum": 59, "last_ledger_id": 2,
-        "paid_without_credits": 0, "credits_without_payment": 0, "users_below_zero": 0,
+        "users": 0, "orders": 2, "paid_orders": 1, "paid_thb": 99, "ledger_rows": 2, "ledger_sum": 59, "last_ledger_id": 2, "unfinished_jobs": 1,
+        "paid_without_credits": 0, "credits_without_payment": 0, "refunds_without_deduction": 0,
+        "overspent_purchases": 0,
     }
 
 

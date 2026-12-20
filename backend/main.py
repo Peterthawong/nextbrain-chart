@@ -9,6 +9,7 @@ to the browser.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -31,13 +32,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 try:  # imported as package (e.g. `uvicorn backend.main:app` from repo root)
-    from . import ai_store, auth, billing, db, limits, smc_engine
+    from . import ai_store, auth, billing, credit_jobs, db, limits, smc_engine
     from .request_limits import BodySizeLimitMiddleware
     from .schemas import AnalyzeRequest, SmcAnalyzeRequest, Structure
 except ImportError:  # imported as top-level module (e.g. `cd backend; uvicorn main:app`)
     import ai_store
     import auth
     import billing
+    import credit_jobs
     import db
     import limits
     import smc_engine
@@ -83,11 +85,26 @@ async def _store_unavailable(request: Request, exc: db.StoreError) -> JSONRespon
     return JSONResponse({"detail": "ระบบฐานข้อมูลไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง"}, status_code=503)
 
 
+PURGE_EVERY = 60  # minutes
+HOUSEKEEPING_SECONDS = 60
+
+
+async def _housekeeping() -> None:
+    """Every minute give back credits of unfinished answers, every hour delete old data."""
+    for minute in itertools.count():
+        for job in [credit_jobs.refund_stale] + ([limits.purge] if minute % PURGE_EVERY == 0 else []):
+            try:
+                await db.run(job)
+            except Exception:  # noqa: BLE001 - try again next time
+                log.exception("Housekeeping failed: %s", job.__name__)
+        await asyncio.sleep(HOUSEKEEPING_SECONDS)
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
-    purging = asyncio.create_task(limits.purge_forever())
+    housekeeping = asyncio.create_task(_housekeeping())
     yield
-    purging.cancel()
+    housekeeping.cancel()
     db.close()
 
 
@@ -234,6 +251,8 @@ async def ctrader_token(body: TokenRequest) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 FREE_CACHE_TTL_SECONDS = 15 * 60
+LLM_TOTAL_SECONDS = 100  # all providers together; must stay below credit_jobs.STALE_SECONDS
+JOB_WAIT_SECONDS = 45  # the browser gives up after 60
 FREE_LLM_MAX_OUTPUT_TOKENS = 500
 # V1.1 routing: DeepSeek primary (fast timeout) -> Anthropic Claude fallback; Gemini paused/opt-in only.
 DEEPSEEK_TIMEOUT_SECONDS = 15.0
@@ -839,14 +858,11 @@ async def _balance_or_none(user_id: str) -> int | None:
         return None
 
 
-def _refund(user_id: str, request_id: str) -> None:
-    """Undo the deduction of this request, if there was one."""
+def _refund(job_id: str) -> None:
     try:
-        if not ai_store.refund_credit(user_id, f"ai_explain:{request_id}", f"refund_error:{request_id}"):
-            # Normal when the deduction was never saved. After a broken connection it may still appear.
-            log.warning("No deduction to refund: user=%s request=%s", user_id, request_id)
+        credit_jobs.refund(job_id)
     except Exception:  # noqa: BLE001
-        log.critical("Credit refund failed: user=%s request=%s", user_id, request_id, exc_info=True)
+        log.exception("Credit not given back yet, housekeeping will: job=%s", job_id)
 
 
 def _release_free(counters: Iterable[str], day: str) -> None:
@@ -873,22 +889,39 @@ async def _reserve_free(counters: dict[str, int]) -> str | None:
     # was not taken would raise the ceiling for everyone. At worst a visitor loses one free answer.
 
 
-async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool:
-    job = db.submit(ai_store.deduct_credit, user_id, credit_ref, f"ai_explain:{request_id}")
+async def _start_job(user_id: str, cache_key: str, job_id: str) -> tuple[str, str]:
+    start = db.submit(credit_jobs.start, user_id, cache_key, job_id, answer_ttl=FREE_CACHE_TTL_SECONDS)
 
     def undo() -> None:
-        wait([job])  # never in the queue behind us: jobs start in the order they were submitted
-        if job.exception() or job.result():
-            _refund(user_id, request_id)
+        wait([start])  # never in the queue behind us: work starts in the order it was submitted
+        _refund(job_id)
 
     try:
-        return await asyncio.shield(asyncio.wrap_future(job))
+        return await asyncio.shield(asyncio.wrap_future(start))
     except (asyncio.CancelledError, db.StoreError):
         # Cancelled: the deduction still finishes in its thread. Database error: it may have been
         # saved just before the connection broke. Either way this request gives no answer, so undo it.
         # Not awaited: a cancelled request may not wait, and nobody else should have to.
         db.submit(undo)
         raise
+
+
+async def _wait_for_job(job_id: str) -> None:
+    """Wait until another request of the same customer has the answer to the same question."""
+    deadline = time.monotonic() + JOB_WAIT_SECONDS
+    pause = 0.5
+    while time.monotonic() < deadline:
+        try:
+            state = await db.run(credit_jobs.status, job_id)
+        except db.StoreError:
+            state = "pending"  # look again: the answer may still arrive
+        if state == "done":
+            return
+        if state != "pending":
+            raise HTTPException(status_code=502, detail="ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งครับ")
+        await asyncio.sleep(pause)
+        pause = min(3, pause * 1.5)  # many waiting requests must not keep the database busy
+    raise HTTPException(status_code=503, detail="คำถามนี้กำลังประมวลผลอยู่ กรุณารอสักครู่แล้วลองใหม่ ระบบจะไม่หักเครดิตซ้ำ")
 
 
 @app.post("/api/ai/analyze")
@@ -927,16 +960,15 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
     user_content = _build_explain_user_content(body, structure)
     cache_key = ai_store.make_cache_key(system_prompt, body.symbol, user_content)
 
-    # Cache first: a hit never consumes a credit and never calls the LLM.
-    # The cache is best effort, so a database problem here means "not cached".
-    try:
-        cached_payload = await db.run(ai_store.cache_get, cache_key, ttl_seconds=FREE_CACHE_TTL_SECONDS)
-    except Exception:  # noqa: BLE001
-        log.exception("AI cache read failed")
-        cached_payload = None
-    if cached_payload is not None:
-        return {
-            **cached_payload,
+    async def stored_answer() -> dict[str, Any] | None:
+        """A stored answer never costs a credit and never calls the LLM."""
+        try:
+            answer = await db.run(ai_store.cache_get, cache_key, ttl_seconds=FREE_CACHE_TTL_SECONDS)
+        except Exception:  # noqa: BLE001 - the cache is best effort: a database problem means "not stored"
+            log.exception("AI cache read failed")
+            return None
+        return None if answer is None else {
+            **answer,
             "structure": structure,
             "cached": True,
             "cache_key": cache_key,
@@ -946,24 +978,32 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
             **await _quota_or_nothing(counters),
         }
 
+    answer = await stored_answer()
+    if answer:
+        return answer
+
     if not _free_ai_configured():
         raise _llm_unavailable_error([])
 
     # Charge source: ADMIN_USER_IDS bypass everything; otherwise purchased ledger credit first,
     # then the 15/day free quota. Cache hits never reach this block.
-    request_id = uuid.uuid4().hex
-    charged_source = ""
-    credit_ref = f"ai_explain:{cache_key}"
-    try:
-        if is_admin:
-            charged_source = "admin"
-        elif user and await db.run(ai_store.get_balance, billing_user_id) >= 1 and await _deduct_credit(
-            billing_user_id, credit_ref, request_id,
-        ):
+    job_id = uuid.uuid4().hex
+    charged_source = "admin" if is_admin else ""
+    if user and not is_admin:
+        try:
+            outcome, other_job = await _start_job(billing_user_id, cache_key, job_id)
+        except Exception:  # noqa: BLE001 - without the ledger we cannot tell who pays, so do no work
+            log.exception("Credit ledger unavailable")
+            raise HTTPException(status_code=503, detail="ระบบเครดิตไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง") from None
+        if outcome in (credit_jobs.RUNNING, credit_jobs.ANSWERED):
+            if outcome == credit_jobs.RUNNING:
+                await _wait_for_job(other_job)
+            answer = await stored_answer()
+            if answer:
+                return answer
+            raise HTTPException(status_code=503, detail="อ่านคำตอบไม่ได้ชั่วคราว กรุณาลองใหม่อีกครั้ง ระบบจะไม่หักเครดิตซ้ำ")
+        if outcome == credit_jobs.STARTED:
             charged_source = "credit"
-    except Exception:  # noqa: BLE001 - without the ledger we cannot tell who pays, so do no work
-        log.exception("Credit ledger unavailable")
-        raise HTTPException(status_code=503, detail="ระบบเครดิตไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง") from None
     day = None
     if not charged_source:
         day = await _reserve_free(counters)
@@ -982,7 +1022,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
 
     def give_back(maybe_billed: bool) -> None:
         if charged_source == "credit":
-            _refund(billing_user_id, request_id)
+            _refund(job_id)
         elif charged_source == "free_quota":
             # The total is our ceiling on cost, so it keeps counting what the provider may charge us for.
             _release_free([name for name in counters if not (maybe_billed and name == limits.EVERYONE)], day)
@@ -994,11 +1034,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         "last_candle_timestamp": last_ts,
     }
     try:
-        raw_text, usage = await _call_free_llm(
-            system_prompt,
-            user_content,
-            ctx,
-        )
+        raw_text, usage = await asyncio.wait_for(_call_free_llm(system_prompt, user_content, ctx), LLM_TOTAL_SECONDS)
         parsed = _parse_explain_response(raw_text)
     except asyncio.CancelledError:
         db.submit(give_back, maybe_billed=True)  # not awaited: a cancelled request may not wait
@@ -1021,9 +1057,14 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         "usage": usage,
     }
     try:
-        await db.run(ai_store.cache_set, cache_key, payload)
-    except Exception:  # noqa: BLE001 - the customer already paid for this answer
-        log.exception("AI cache write failed")
+        if charged_source == "credit":
+            if not await db.run(credit_jobs.finish, job_id, cache_key, payload):
+                log.warning("Answer arrived after its credit was already given back: job=%s", job_id)
+                charged_source = "refunded"
+        else:
+            await db.run(ai_store.cache_set, cache_key, payload)
+    except Exception:  # noqa: BLE001 - give the answer anyway; an unfinished job is refunded, in the customer's favour
+        log.exception("AI answer could not be stored")
     return {
         **payload,
         "structure": structure,
