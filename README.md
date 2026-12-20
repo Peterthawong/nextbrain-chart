@@ -64,6 +64,10 @@ Vite proxy `/api` และ `/ws` ไปที่ backend จึงไม่ต�
 | `VITE_BACKEND` | URL ของ backend (ค่าเริ่มต้น `http://localhost:8000`) |
 | `VITE_IC_PARTNERS_URL` | ลิงก์ IC Markets cTrader partner/IB — ค่าเริ่มต้น `""` จะซ่อนปุ่ม/แบนเนอร์ทั้งหมด; เมื่อได้ลิงก์ที่อนุมัติแล้วให้ใส่ URL (`https://...`) ใน `.env.local` หรือ env ของ deploy แล้ว build ใหม่ |
 
+### Security headers
+`frontend/securityHeaders.js` สร้าง `dist/_headers` ให้ Cloudflare Pages ตอน build ถ้าเพิ่ม API ภายนอก ต้องเพิ่มที่อยู่ในไฟล์นี้ด้วย มิฉะนั้น test จะไม่ผ่าน
+Content Security Policy เริ่มแบบรายงานใน console อย่างเดียว ตั้ง `CSP_ENFORCE=true` ใน env ของ Cloudflare Pages แล้ว build ใหม่เพื่อบังคับใช้ ลบค่านี้เพื่อกลับไปแบบรายงาน
+
 BYOK (AI Quant) เก็บ API Key ของทุกค่าย (Gemini, DeepSeek, Claude (Anthropic), OpenAI, OpenRouter, Groq) ไว้ใน `localStorage` ของเบราว์เซอร์เท่านั้น ไม่มีคีย์ฝั่งเซิร์ฟเวอร์
 
 ## cTrader Open API OAuth (Backend Proxy)
