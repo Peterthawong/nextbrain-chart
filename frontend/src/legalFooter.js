@@ -1,6 +1,6 @@
 /**
  * Homepage footer with legal links required for the storefront (Omise review).
- * Links point to the static /terms and /privacy pages in frontend/public/.
+ * Links point to the static /terms, /privacy and /licenses pages in frontend/public/.
  */
 const CSS = `
 body.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-footer-h,26px))}
@@ -11,7 +11,7 @@ body.nbc-has-legal-footer.nbc-has-topbar #app{height:calc(100% - var(--nbc-topba
 .nbc-legal-footer .nbc-legal-sep{color:#334155}
 .nbc-legal-footer .nbc-legal-copy{white-space:nowrap}
 @media (max-width:720px){.nbc-legal-footer{gap:7px;padding:0 8px;font-size:9.5px}}
-@media (max-width:480px){.nbc-legal-footer .nbc-legal-copy,.nbc-legal-footer .nbc-legal-sep:last-of-type{display:none}}
+@media (max-width:480px){.nbc-legal-footer .nbc-legal-copy{display:none}}
 `;
 
 export function mountLegalFooter() {
@@ -31,8 +31,10 @@ export function mountLegalFooter() {
   const terms = Object.assign(document.createElement('a'), { href: '/terms', textContent: 'ข้อตกลงการใช้บริการ' });
   const sep2 = Object.assign(document.createElement('span'), { className: 'nbc-legal-sep', textContent: '·' });
   const privacy = Object.assign(document.createElement('a'), { href: '/privacy', textContent: 'นโยบายความเป็นส่วนตัว' });
+  const sep3 = Object.assign(document.createElement('span'), { className: 'nbc-legal-sep', textContent: '·' });
+  const licenses = Object.assign(document.createElement('a'), { href: '/licenses', textContent: 'ใบอนุญาต' });
   const copy = Object.assign(document.createElement('span'), { className: 'nbc-legal-copy', textContent: '© 2569 Next Brain Chart' });
-  footer.append(home, sep1, terms, sep2, privacy, copy);
+  footer.append(home, sep1, terms, sep2, privacy, sep3, licenses, copy);
   document.body.classList.add('nbc-has-legal-footer');
   document.body.append(footer);
   setTimeout(() => window.dispatchEvent(new Event('resize')), 40);
