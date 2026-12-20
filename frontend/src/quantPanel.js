@@ -20,7 +20,7 @@ import { fetchLoginConfig, logout, openLoginModal } from './login.js';
 import { getSession, onSessionChange } from './session.js';
 import { getTopBarLeftSlot } from './topBar.js';
 import { isProMode } from './proMode.js';
-import { createLogoMark } from './brand.js';
+import { createQuantChat } from './quantChat.js';
 
 const css = `
 .nbq-side, .nbq-side *{box-sizing:border-box}
@@ -55,11 +55,6 @@ const css = `
 .nbq-mode-pill-btn.active{background:#1d4ed8;color:#fff;cursor:default}
 
 .nbq-composer-wrap{width:100%;display:flex;flex-direction:column;align-items:center;gap:8px;margin-top:8px}
-.nbq-composer{width:100%;display:flex;flex-direction:column;gap:7px;padding:9px 10px 8px;background:#0a0e17;border:1px solid #202a3d;border-radius:14px;box-shadow:0 6px 20px #0005;text-align:left;transition:border-color .18s ease,box-shadow .18s ease}
-.nbq-composer:focus-within{border-color:#2b4a78;box-shadow:0 6px 22px #0007}
-.nbq-composer-input{width:100%;resize:none;min-height:40px;max-height:90px;background:transparent;color:#e2e8f0;border:0;outline:none;padding:2px 3px;font:12px/1.45 system-ui,-apple-system,sans-serif}
-.nbq-composer-input::placeholder{color:#5b677b}
-.nbq-composer-bar{display:flex;align-items:center;gap:6px}
 .nbq-plus-wrap{position:relative;display:flex;align-items:center}
 .nbq-plus-btn{width:26px;height:26px;padding:0;display:grid;place-items:center;border:1px solid #242d40;border-radius:8px;background:#121824;color:#cbd5e1;font:16px/1 system-ui,sans-serif;cursor:pointer;transition:background .18s ease,border-color .18s ease,color .18s ease}
 .nbq-plus-btn:hover,.nbq-plus-btn.active{background:#1a2333;border-color:#3b4b6b;color:#fff}
@@ -69,11 +64,6 @@ const css = `
 .nbq-menu-item:hover:not(:disabled){background:#182132;color:#fff}
 .nbq-menu-item:disabled{opacity:.4;cursor:default}
 .nbq-menu-item.primary{color:#93c5fd}
-.nbq-composer-spacer{flex:1}
-.nbq-send-btn{width:28px;height:28px;padding:0;display:grid;place-items:center;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;transition:background .18s ease,opacity .18s ease,transform .18s ease}
-.nbq-send-btn:hover:not(:disabled){background:#1d4ed8}
-.nbq-send-btn:active:not(:disabled){transform:scale(.96)}
-.nbq-send-btn:disabled{opacity:.45;cursor:default}
 .nbq-quick-chip{padding:4px 10px;border:1px solid #1a2232;border-radius:999px;background:transparent;color:#64748b;font:10px/1.2 system-ui,sans-serif;cursor:pointer;transition:border-color .18s ease,color .18s ease,background .18s ease}
 .nbq-quick-chip:hover{border-color:#2b4a78;color:#cbd5e1;background:#101624}
 .nbq-composer-dock{flex:none;padding:8px 12px 8px;border-top:1px solid #1e2536;background:#0d111a}
@@ -96,20 +86,6 @@ const css = `
 .nbq-warn.show{display:block}
 .nbq-cfg-msg{font-size:11px;color:#4ade80}
 
-.nbq-msgs{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px;background:#0d111a}
-.nbq-msg{display:flex;flex-direction:column;gap:4px}
-.nbq-msg.user{align-items:flex-end}
-.nbq-msg.user .nbq-bubble{background:#17233b;color:#e2e8f0;border:1px solid #2b4a78;border-bottom-right-radius:2px}
-.nbq-meta{font-size:9.5px;color:#64748b;padding:0 2px}
-.nbq-bubble{max-width:100%;padding:8px 10px;border-radius:8px;word-break:break-word;white-space:pre-wrap;font-size:11.5px}
-.nbq-msg.assistant .nbq-bubble{background:#151b28;color:#e2e8f0;border:1px solid #242c3e;border-bottom-left-radius:2px}
-.nbq-msg.error .nbq-bubble{background:#2d1518;color:#fca5a5;border:1px solid #7f1d1d}
-.nbq-suggest{display:flex;flex-wrap:wrap;gap:5px}
-.nbq-suggest button{padding:5px 10px;border:1px solid #1e2a40;border-radius:999px;background:transparent;color:#93c5fd;font:11px/1.2 system-ui,sans-serif;cursor:pointer}
-.nbq-suggest button:hover{background:#172033}
-.nbq-progress{display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:8px;background:#0b0e14;border:1px solid #1e2536;color:#93c5fd;font-size:11px}
-.nbq-spin{width:12px;height:12px;border:2px solid #334155;border-top-color:#60a5fa;border-radius:50%;animation:nbq-spin .8s linear infinite;flex-shrink:0}
-@keyframes nbq-spin{to{transform:rotate(360deg)}}
 
 .nbq-topup-btn{padding:3px 7px;border:1px solid #2a466f;border-radius:6px;background:#122037;color:#bfdbfe;font:10px/1.2 system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:background .18s ease,color .18s ease,border-color .18s ease}
 .nbq-topup-btn:hover{background:#1b3154;border-color:#3b6aa8;color:#fff}
@@ -133,20 +109,6 @@ function fmtTf(tf) {
   const s = String(tf ?? '');
   if (/^\d+$/.test(s)) return s === '60' ? '1h' : s === '240' ? '4h' : `${s}m`;
   return s || '15m';
-}
-
-/** Safe inline text renderer supporting `**bold**` without raw innerHTML. */
-function appendRichText(el, text) {
-  const parts = String(text ?? '').split(/(\*\*[^*]+\*\*)/g);
-  for (const part of parts) {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      const b = document.createElement('strong');
-      b.textContent = part.slice(2, -2);
-      el.append(b);
-    } else if (part) {
-      el.append(document.createTextNode(part));
-    }
-  }
 }
 
 /** @param {{ signIn?: Promise<object|null> }} options result of finishGoogleLogin(), shown as a message */
@@ -467,11 +429,6 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   };
 
   // ---- Unified Composer Box (input + "+" command menu + mode pill + send)
-  const composerInput = el('textarea', {
-    className: 'nbq-composer-input',
-    rows: 1,
-    placeholder: 'ถามเกี่ยวกับโครงสร้างกราฟ หรือกด + เพื่อเลือกคำสั่ง...',
-  });
   const plusBtn = el('button', {
     className: 'nbq-plus-btn',
     type: 'button',
@@ -505,102 +462,31 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePlusMenu(); });
 
-  const sendBtn = el('button', {
-    className: 'nbq-send-btn',
-    type: 'button',
-    title: 'ส่งข้อความ',
-    'aria-label': 'ส่งข้อความ',
-  });
-  sendBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
-  const composerBar = el('div', { className: 'nbq-composer-bar' },
-    plusWrap,
-    modePill,
-    el('span', { className: 'nbq-composer-spacer' }),
-    sendBtn,
-  );
-  const composerBox = el('div', { className: 'nbq-composer' }, composerInput, composerBar);
   quickChip = el('button', { className: 'nbq-quick-chip', type: 'button', textContent: 'ลอง วิเคราะห์ SMC' });
   quickChip.onclick = () => runStepOne();
-  const composerWrap = el('div', { className: 'nbq-composer-wrap' }, composerBox, quickChip);
-  const composerDock = el('div', { className: 'nbq-composer-dock' });
 
-  const autoResizeComposer = () => {
-    composerInput.style.height = 'auto';
-    composerInput.style.height = `${Math.min(90, composerInput.scrollHeight)}px`;
-  };
-  composerInput.addEventListener('input', autoResizeComposer);
-  composerInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      void sendTypedMessage();
-    }
+  // ---- Chat
+  const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' });
+  const chatView = createQuantChat({
+    host: sidebar, tools: [plusWrap, modePill], watching: watchText, shortcut: quickChip,
+    onSend: sendTypedMessage, onStop: () => abortCtrl?.abort(),
   });
-  sendBtn.onclick = () => void sendTypedMessage();
+  const addMessage = chatView.say;
 
-  async function sendTypedMessage() {
-    if (running) return;
-    const text = composerInput.value.trim();
-    if (!text) { composerInput.focus(); return; }
-    if (refuseInReplay()) return;
+  /** Rejects when the question was not taken, so it stays in the box. */
+  async function sendTypedMessage(text) {
+    if (running) throw new Error('busy');
+    if (refuseInReplay()) throw new Error('replay');
+    closePlusMenu();
+    addMessage('user', text);
+    if (hasKey()) { await runAsk(text); return; } // owner mode with an own key: a real answer to the question
     const info = getChartInfo();
     const chartChanged = !lastStructure
       || lastStructure.symbol !== info.symbol
       || String(lastStructure.timeframe) !== String(info.timeframe);
     const wantsNewAnalysis = /วิเคราะห์\s*(smc|ict)|วิเคราะห์ใหม่/i.test(text);
-    composerInput.value = '';
-    autoResizeComposer();
-    closePlusMenu();
-    addMessage('user', text);
-    if (hasKey()) await runAsk(text); // owner mode with an own key: a real answer to the question
-    else if (chartChanged || wantsNewAnalysis) await runStepOne();
+    if (chartChanged || wantsNewAnalysis) await runStepOne();
     else await runExplain();
-  }
-
-  // ---- Messages (clean: no OHLC table, no raw step/debug log)
-  const msgs = el('div', { className: 'nbq-msgs' });
-  const scrollBottom = () => { msgs.scrollTop = msgs.scrollHeight; };
-  const ensureComposerDocked = () => {
-    if (composerWrap.parentElement !== composerDock) composerDock.append(composerWrap);
-  };
-  const renderWelcome = () => {
-    const welcome = el('div', { className: 'nbq-welcome' },
-      el('div', { className: 'nbq-welcome-logo' }, createLogoMark(38)),
-      el('h2', { className: 'nbq-welcome-title', textContent: 'วันนี้จะให้ช่วยดูกราฟอะไรดี?' }),
-      el('div', { className: 'nbq-watch-pill' },
-        el('span', { className: 'nbq-watch-dot' }),
-        document.createTextNode('กำลังดู: '),
-        watchText,
-      ),
-      composerWrap,
-    );
-    msgs.replaceChildren(welcome);
-  };
-  renderWelcome();
-
-  function addMessage(kind, text, meta = '') {
-    if (msgs.querySelector('.nbq-welcome')) msgs.replaceChildren();
-    ensureComposerDocked();
-    const wrap = el('div', { className: `nbq-msg ${kind}` });
-    if (meta) wrap.append(el('div', { className: 'nbq-meta', textContent: meta }));
-    const bubble = el('div', { className: 'nbq-bubble' });
-    appendRichText(bubble, text || '');
-    wrap.append(bubble);
-    msgs.append(wrap);
-    scrollBottom();
-    return wrap;
-  }
-
-  function createProgress(label) {
-    const text = el('span', { textContent: label });
-    const row = el('div', { className: 'nbq-progress' }, el('span', { className: 'nbq-spin' }), text);
-    if (msgs.querySelector('.nbq-welcome')) msgs.replaceChildren();
-    ensureComposerDocked();
-    msgs.append(row);
-    scrollBottom();
-    return {
-      update(next) { text.textContent = next; scrollBottom(); },
-      remove() { row.remove(); },
-    };
   }
 
   // ---- Step 2: Trade Plan Calculator (user's own Entry / SL / TP / Risk)
@@ -746,11 +632,12 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   } catch { /* workspace not ready */ }
 
   // ---- Running actions
-  const setBusy = (busy) => {
+  /** `stoppable`: the send button stops the work. Not for an answer paid with a credit, which the server finishes anyway. */
+  const setBusy = (busy, stoppable = false) => {
     running = busy;
+    chatView.setState(!busy ? 'ready' : stoppable ? 'stoppable' : 'working');
     stepAnalysisBtn.disabled = busy;
     calcBtn.disabled = false;
-    sendBtn.disabled = busy;
     updateExplainState();
   };
 
@@ -760,11 +647,11 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
 
   async function runStepOne() {
     if (running || refuseInReplay()) return;
-    setBusy(true);
+    setBusy(true, true);
     abortCtrl = new AbortController();
     const chartInfo = getChartInfo();
     const modeLabel = analysisMode === 'ict' ? 'ICT (Pro)' : 'SMC';
-    const progress = createProgress(`SMC Engine กำลังวิเคราะห์โครงสร้าง ${modeLabel}...`);
+    const progress = chatView.working(`SMC Engine กำลังวิเคราะห์โครงสร้าง ${modeLabel}...`);
     try {
       const res = await runStructureAnalysis({
         chartInfo,
@@ -801,42 +688,30 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
 
   /** Owner mode: let the assistant read the chart with its tools and answer the question itself. */
   async function runAsk(question) {
-    setBusy(true);
+    setBusy(true, true);
     abortCtrl = new AbortController();
     const conversation = chat;
-    const progress = createProgress('กำลังคิด...');
-    const steps = [];
+    const turn = chatView.turn('กำลังคิด...');
+    const again = (text) => { if (!running) void sendTypedMessage(text).catch(() => {}); };
     try {
       const { text, suggestions, removed } = await askQuant({
         question, config, history: chat.slice(),
         getMarket: () => ({ ...getChartInfo(), timeZone: ws.active.chart.renderer.get('timezone') || 'UTC' }),
-        onStep: (label) => { steps.push(label); progress.update(label); },
-        onPhase: (label) => progress.update(label),
-        signal: abortCtrl.signal,
+        onTool: turn.tool, onPhase: turn.phase, signal: abortCtrl.signal,
       });
       if (chat === conversation) chat.push({ role: 'user', text: question }, { role: 'assistant', text }); // not after "clear"
-      progress.remove();
-      addMessage('assistant', text, steps.length ? `สิ่งที่ทำ: ${steps.join(' · ')}` : 'ตอบจากความรู้ทั่วไป ไม่ได้อ่านกราฟ');
-      if (removed.length) addMessage('error', `ตัดราคาออก ${removed.length} จุด เพราะไม่พบในข้อมูลที่อ่านมา อย่าใช้ส่วนนั้นตัดสินใจครับ`);
-      addSuggestions(suggestions);
+      turn.done(text, {
+        suggestions, onSuggestion: again, onAgain: () => again(question),
+        warning: removed.length ? `ตัดราคาออก ${removed.length} จุด เพราะไม่พบในข้อมูลที่อ่านมา อย่าใช้ส่วนนั้นตัดสินใจครับ` : '',
+      });
     } catch (err) {
-      progress.remove();
-      if (err?.name === 'AbortError') addMessage('error', 'ยกเลิกแล้ว');
-      else addMessage('error', err?.message || String(err), 'AI ตอบไม่สำเร็จ');
+      if (err?.name === 'AbortError') turn.stopped();
+      else turn.fail(`AI ตอบไม่สำเร็จ: ${err?.message || err}`);
     } finally {
       abortCtrl = null;
       setBusy(false);
       window.dispatchEvent(new CustomEvent('nbc:ai-drawings-changed'));
     }
-  }
-
-  function addSuggestions(items) {
-    if (!items.length) return;
-    const row = el('div', { className: 'nbq-suggest' }, ...items.map((item) => el('button', {
-      type: 'button', textContent: item, onclick: () => { if (running) return; composerInput.value = item; void sendTypedMessage(); },
-    })));
-    msgs.append(row);
-    scrollBottom();
   }
 
   async function runExplain() {
@@ -845,7 +720,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     const byok = hasKey();
     setBusy(true);
     abortCtrl = new AbortController();
-    const progress = createProgress(
+    const progress = chatView.working(
       byok ? `กำลังให้ AI (${PROVIDERS[config.provider]?.label ?? 'BYOK'}) อธิบายโครงสร้าง...` : 'กำลังส่ง JSON จาก SMC Engine ให้ AI อธิบาย (1 เครดิต)...',
     );
     try {
@@ -915,9 +790,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     }
   };
 
-  const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' },
-    header, ...(proMode ? [cfgBox] : []), msgs, calculator.element, composerDock, footer,
-  );
+  sidebar.append(header, ...(proMode ? [cfgBox] : []), chatView.el, calculator.element, chatView.dock, footer);
 
   // ---- Open/close and header actions
   const updateBadge = () => {
@@ -947,7 +820,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     chat = [];
     stopPricePick();
     closePlusMenu();
-    renderWelcome();
+    chatView.clear();
     updateBadge();
   };
 
@@ -990,6 +863,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
       window.removeEventListener('nbc:ai-drawings-cleared', onAiDrawingsCleared);
       document.body.classList.remove('nbq-open');
       toggleBtn.remove();
+      chatView.destroy();
       sidebar.remove();
       styleEl.remove();
     },

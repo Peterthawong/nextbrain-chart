@@ -111,8 +111,10 @@ export class KnownPrices {
   /** Averages and the like have endless digits: the answer may round them, to one decimal at the least. */
   addComputed(...values) { this.#computed.push(...values.filter(Number.isFinite)); }
 
-  /** What the user wrote may be repeated. */
-  addText(words) { for (const { value } of this.#numbers(words)) this.#exact.add(value); }
+  /** What was written earlier may be repeated, if it can be a price here: not the 4 of "H4". Add a market price first. */
+  addText(words) { for (const { value } of this.#numbers(words)) if (this.#plausible(value)) this.#exact.add(value); }
+
+  #plausible(value) { return value >= this.#low / 2 && value <= this.#high * 2; }
 
   has(value, decimals = 10) {
     return this.#exact.has(value)
@@ -123,7 +125,7 @@ export class KnownPrices {
   unknownIn(answer) {
     if (this.#high < this.#low) return []; // no price was read, so there is nothing to compare with
     const found = this.#numbers(answer).filter(({ value, written, before, after }) => {
-      if (value < this.#low / 2 || value > this.#high * 2) return false;
+      if (!this.#plausible(value)) return false;
       if (/^\s*(%|เปอร์เซ็นต์)/.test(after) || /:$/.test(before) || /^:\d/.test(after)) return false; // share, clock
       const decimals = written.split('.')[1]?.length ?? 0;
       if (this.#high < 100 && decimals < 3) return false; // next to 1.08, "1.5" or "2" is a ratio or a count
@@ -150,10 +152,22 @@ export function withoutUnknown(answer, unknown) {
   }, String(answer).replace(THAI_DIGITS, (d) => d.charCodeAt(0) - 0x0e50));
 }
 
-/** The tools of one conversation. `getMarket` gives { timeframe, timeZone } of the chart as it is now. */
-export function createToolbox({ getMarket, onStep, known = new KnownPrices() }) {
+const TITLES = {
+  analyzeStructure: 'คำนวณโครงสร้าง', drawZones: 'วาดโซน', drawLevel: 'ตีเส้น', readCandles: 'อ่านราคา',
+  readIndicators: 'อ่านอินดิเคเตอร์', showIndicator: 'เปิดอินดิเคเตอร์', clearMine: 'ลบสิ่งที่ AI ใส่', proposeWatch: 'เตรียมแจ้งเตือน',
+};
+
+/**
+ * The tools of one question.
+ * @param {() => {timeframe:string, timeZone:string}} opts.getMarket the chart as it is now
+ * @param {(call:{id:number, title:string, input:object, output?:object, error?:string})=>void} [opts.onTool]
+ *   called twice per use: when it starts, and with its output or error when it ends
+ */
+export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) {
   const zones = new Map(); // id -> drawing, from the latest analysis of each timeframe
-  const note = (label) => onStep?.(label);
+  let calls = 0;
+  let title = ''; // of the use in progress; the model's calls run one after the other
+  const note = (label) => { title = label; };
   const when = (ms) => clockTime(ms, getMarket().timeZone);
   const chosen = (tf) => {
     if (tf != null && !TIMEFRAMES.includes(String(tf))) throw new Error(`timeframe must be one of ${TIMEFRAMES.join(', ')}`);
@@ -192,7 +206,7 @@ export function createToolbox({ getMarket, onStep, known = new KnownPrices() }) 
           return fact;
         });
       }
-      note(`คำนวณโครงสร้าง ${tfName(tf)} จาก ${closed.length} แท่งที่ปิดแล้ว`);
+      note(`โครงสร้าง ${tfName(tf)} จาก ${closed.length} แท่ง`);
       return out;
     },
 
@@ -202,17 +216,18 @@ export function createToolbox({ getMarket, onStep, known = new KnownPrices() }) 
       const missing = wanted.filter((id) => !zones.has(id));
       if (!wanted.length || missing.length) throw new Error(`Unknown ids: ${missing.join(', ') || 'none given'}. Call analyzeStructure first and use its ids.`);
       const drawn = [];
+      const already = [];
       const otherTimeframe = [];
       for (const id of wanted) {
         const { tf: from, drawing } = zones.get(id);
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
-        if (listAiDrawings().some((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time)) continue;
+        if (listAiDrawings().some((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time)) { already.push(id); continue; }
         addZone({ ...drawing, showOn: [...new Set([from, tf])] });
         drawn.push(id);
       }
-      note(`วาด ${drawn.length} รายการบนกราฟ`);
-      return { drawn, ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe. The chart shows ${tf}.` } : {}) };
+      note(drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
+      return { drawn, ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe. The chart shows ${tf}.` } : {}) };
     },
 
     drawLevel({ price, label }) {
@@ -272,12 +287,20 @@ export function createToolbox({ getMarket, onStep, known = new KnownPrices() }) 
     known,
     /** Never throws: the model reads the error and can correct itself. */
     async call(name, args) {
-      if (!Object.hasOwn(run, name)) return { error: `Unknown tool: ${name}` };
+      const input = args && typeof args === 'object' ? args : {};
+      const id = calls += 1;
+      title = TITLES[name] ?? 'เครื่องมือที่ไม่รู้จัก';
+      onTool?.({ id, title, input });
       try {
+        if (!Object.hasOwn(run, name)) throw new Error(`Unknown tool: ${name}`);
         refuseDuringReplay(); // one may have started since the question
-        return await run[name](args && typeof args === 'object' ? args : {});
+        const output = await run[name](input);
+        onTool?.({ id, title, input, output });
+        return output;
       } catch (err) {
-        return { error: err?.message || String(err) };
+        const error = err?.message || String(err);
+        onTool?.({ id, title, input, error });
+        return { error };
       }
     },
   };
