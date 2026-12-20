@@ -13,7 +13,6 @@ import { attachDrawingsPerSymbol } from './drawingsPerSymbol.js';
 import { initAiTools } from './aiTools.js';
 import { mountWatchProposalCard } from './watchProposalCard.js';
 import { mountQuantPanel } from './quantPanel.js';
-import { installAiToolsDemo } from './aiToolsDemo.js';
 import { mountIcPartnersLink } from './partnerLink.js';
 import { mountCtraderAuth } from './ctraderAuth.js';
 import { mountTransparencyBadge } from './transparencyModal.js';
@@ -83,6 +82,9 @@ mountClearAiDrawingsButton(ws); // toolbar row 2: clear AI/SMC drawings only (us
 // mountCtraderAuth(); // cTrader Open API OAuth connect button + ?code callback (hidden even in ?pro=1)
 mountTransparencyBadge(); // transparency / support modal (toolbar row 2) — IB link only when VITE_IC_PARTNERS_URL is set
 mountLegalFooter(); // footer links: /terms and /privacy (required for Omise storefront review)
-installAiToolsDemo(ws); // window.__testAiTools() - temporary
 
-window.ws = ws; // handy for the browser console
+// Console helpers for development only; a production build drops this block and its import.
+if (import.meta.env.DEV) {
+  window.ws = ws;
+  import('./aiToolsDemo.js').then(({ installAiToolsDemo }) => installAiToolsDemo(ws)); // window.__testAiTools()
+}

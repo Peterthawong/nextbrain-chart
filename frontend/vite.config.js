@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
+import { securityHeadersPlugin } from './securityHeaders.js';
 
 // Backend host. In WSL2 the Windows host is NOT localhost unless mirrored networking is on;
 // override with: VITE_BACKEND=http://<windows-ip>:8000 npm run dev
@@ -23,8 +24,14 @@ function legalPagesPlugin() {
   };
 }
 
-export default defineConfig({
-  plugins: [legalPagesPlugin()],
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    legalPagesPlugin(),
+    securityHeadersPlugin({
+      apiBase: loadEnv(mode, process.cwd(), 'VITE_').VITE_API_BASE_URL,
+      enforce: process.env.CSP_ENFORCE === 'true',
+    }),
+  ],
   server: {
     host: true,
     port: 5173,
@@ -33,4 +40,4 @@ export default defineConfig({
       '/ws': { target: backend.replace(/^http/, 'ws'), ws: true, changeOrigin: true },
     },
   },
-});
+}));

@@ -1,5 +1,5 @@
 /**
- * TEMPORARY end-to-end check for aiTools — run `await __testAiTools()` in the browser console.
+ * Development-only check for aiTools — run `await __testAiTools()` in the browser console (npm run dev).
  * Draws one sample zone, does a "self-check" redraw with a shorter label, then pops the watch card.
  * Safe to delete (and its import in main.js) once the real AI flow exists.
  */
