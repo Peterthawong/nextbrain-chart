@@ -1,5 +1,6 @@
 """Features that stay off until someone turns them on."""
 import main
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -18,8 +19,15 @@ def test_webhook_still_works_while_checkout_is_closed(client, omise, webhook, mo
     assert webhook(order["charge_id"]).json()["credited"] is True
 
 
-def test_ctrader_is_closed_by_default(client):
-    assert client.post("/api/ctrader/token", json={"code": "abc"}).status_code == 404
+@pytest.mark.parametrize("body", [{"code": "abc"}, {}, {"code": "x" * 5000}])
+def test_ctrader_is_closed_by_default(client, body):
+    assert client.post("/api/ctrader/token", json=body).status_code == 404
+
+
+@pytest.mark.parametrize("value", ["false", "1", "yes", "on", ""])
+def test_only_true_opens_checkout(client, omise, monkeypatch, value):
+    monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", value)
+    assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
 
 
 def test_ctrader_code_length_is_limited_when_enabled(client, monkeypatch):

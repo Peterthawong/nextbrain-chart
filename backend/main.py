@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -55,7 +55,7 @@ def _env(name: str) -> str:
 
 
 def _flag(name: str) -> bool:
-    """Optional features are off unless the environment says exactly "true"."""
+    """Optional features are off unless the environment says "true"."""
     return _env(name).lower() == "true"
 
 
@@ -131,10 +131,13 @@ async def health() -> dict[str, Any]:
     return {"status": "ok"}
 
 
-@app.post("/api/ctrader/token")
-async def ctrader_token(body: TokenRequest) -> dict[str, Any]:
+def _require_ctrader() -> None:
     if not _flag("CTRADER_ENABLED"):
         raise HTTPException(status_code=404, detail="Not Found")
+
+
+@app.post("/api/ctrader/token", dependencies=[Depends(_require_ctrader)])
+async def ctrader_token(body: TokenRequest) -> dict[str, Any]:
     code = body.code.strip()
     if not code:
         raise HTTPException(status_code=400, detail="Missing authorization code")
@@ -228,19 +231,25 @@ ENGINE_WORKERS = 2
 ENGINE_MAX_PENDING = 20
 _engine_pool = ThreadPoolExecutor(max_workers=ENGINE_WORKERS, thread_name_prefix="smc")
 _engine_pending = 0
+_engine_lock = threading.Lock()
+
+
+def _engine_done(_future: Any) -> None:
+    global _engine_pending
+    with _engine_lock:
+        _engine_pending -= 1
 
 
 async def _run_engine(candles: list[dict[str, Any]], **options: Any) -> dict[str, Any]:
     global _engine_pending
-    if _engine_pending >= ENGINE_MAX_PENDING:
-        raise HTTPException(status_code=503, detail="ระบบวิเคราะห์มีผู้ใช้จำนวนมาก กรุณาลองใหม่อีกครั้ง")
-    _engine_pending += 1
-    try:
-        return await asyncio.get_running_loop().run_in_executor(
-            _engine_pool, lambda: smc_engine.analyze_with_metadata(candles, **options),
-        )
-    finally:
-        _engine_pending -= 1
+    with _engine_lock:
+        if _engine_pending >= ENGINE_MAX_PENDING:
+            raise HTTPException(status_code=503, detail="ระบบวิเคราะห์มีผู้ใช้จำนวนมาก กรุณาลองใหม่อีกครั้ง")
+        _engine_pending += 1
+    future = _engine_pool.submit(lambda: smc_engine.analyze_with_metadata(candles, **options))
+    # Counted by the job, not the request: a running thread goes on after its request is cancelled.
+    future.add_done_callback(_engine_done)
+    return await asyncio.wrap_future(future)
 
 
 def _quota_day_key(now: float | None = None) -> str:
@@ -432,7 +441,8 @@ def _compact_structure_for_llm(structure: dict[str, Any]) -> dict[str, Any]:
 
 def _build_explain_user_content(body: AnalyzeRequest, structure: dict[str, Any]) -> str:
     compact = _compact_structure_for_llm(structure)
-    compact["symbol"] = body.symbol
+    # Free text in another language could pass as a symbol, so only plain ASCII names are quoted.
+    compact["symbol"] = body.symbol if body.symbol.isascii() else "unknown"
     compact["timeframe"] = body.timeframe
     compact["mode"] = body.mode
     return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
@@ -858,6 +868,25 @@ async def smc_analyze(body: SmcAnalyzeRequest) -> dict[str, Any]:
     return result
 
 
+def _balance_or_none(user_id: str) -> int | None:
+    """For display only: an unreadable balance must not replace an answer that is ready."""
+    try:
+        return ai_store.get_balance(user_id)
+    except Exception:  # noqa: BLE001
+        log.exception("Credit balance read failed")
+        return None
+
+
+def _give_back(source: str, *, user_key: str, billing_user_id: str, credit_ref: str, request_id: str) -> None:
+    if source == "free_quota":
+        _quota_refund(user_key)
+    elif source == "credit":
+        try:
+            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
+        except Exception:  # noqa: BLE001
+            log.critical("Credit refund failed: user=%s request=%s", billing_user_id, request_id, exc_info=True)
+
+
 @app.post("/api/ai/analyze")
 async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     """Step 1 AI explanation: sends ONLY deterministic smc_engine JSON to the LLM.
@@ -890,7 +919,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
 
     system_prompt = _explain_system_prompt(mode)
     user_content = _build_explain_user_content(body, structure)
-    cache_key = ai_store.make_cache_key(system_prompt, user_content)
+    cache_key = ai_store.make_cache_key(system_prompt, body.symbol, user_content)
 
     # SQLite cache first: a hit never consumes a credit and never calls the LLM.
     # The cache is best effort, so a database problem here means "not cached".
@@ -907,7 +936,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
             "cached": True,
             "cache_key": cache_key,
             "charged_source": "cache",
-            "credit_balance": ai_store.get_balance(billing_user_id),
+            "credit_balance": _balance_or_none(billing_user_id),
             "is_admin": is_admin,
             **snap,
         }
@@ -920,16 +949,19 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     request_id = uuid.uuid4().hex
     charged_source = ""
     credit_ref = f"ai_explain:{cache_key}"
-    credit_balance_before = ai_store.get_balance(billing_user_id)
-    if is_admin:
-        charged_source = "admin"
-    elif credit_balance_before >= 1 and ai_store.deduct_credit(
-        billing_user_id,
-        credit_ref,
-        f"ai_explain:{request_id}",
-    ):
-        charged_source = "credit"
-    else:
+    try:
+        if is_admin:
+            charged_source = "admin"
+        elif ai_store.get_balance(billing_user_id) >= 1 and ai_store.deduct_credit(
+            billing_user_id,
+            credit_ref,
+            f"ai_explain:{request_id}",
+        ):
+            charged_source = "credit"
+    except Exception:  # noqa: BLE001 - without the ledger we cannot tell who pays, so do no work
+        log.exception("Credit ledger unavailable")
+        raise HTTPException(status_code=503, detail="ระบบเครดิตไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง") from None
+    if not charged_source:
         if not _quota_reserve(user_key):
             snap = _quota_snapshot(user_key)
             raise HTTPException(
@@ -937,7 +969,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
                 detail={
                     "code": "quota_exhausted",
                     "message": QUOTA_EXHAUSTED_MESSAGE,
-                    "credit_balance": ai_store.get_balance(billing_user_id),
+                    "credit_balance": _balance_or_none(billing_user_id),
                     "quota_limit": FREE_QUOTA_LIMIT,
                     "quota_remaining": 0,
                     **snap,
@@ -959,16 +991,12 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         )
         parsed = _parse_explain_response(raw_text)
     except HTTPException:
-        if charged_source == "credit":
-            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
-        elif charged_source == "free_quota":
-            _quota_refund(user_key)
+        _give_back(charged_source, user_key=user_key, billing_user_id=billing_user_id,
+                   credit_ref=credit_ref, request_id=request_id)
         raise
     except Exception:  # noqa: BLE001 - never charge a credit on unexpected failure
-        if charged_source == "credit":
-            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
-        elif charged_source == "free_quota":
-            _quota_refund(user_key)
+        _give_back(charged_source, user_key=user_key, billing_user_id=billing_user_id,
+                   credit_ref=credit_ref, request_id=request_id)
         log.exception("Free AI explanation failed unexpectedly")
         raise HTTPException(status_code=502, detail="อธิบายโครงสร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง") from None
 
@@ -992,7 +1020,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         "cached": False,
         "cache_key": cache_key,
         "charged_source": charged_source,
-        "credit_balance": ai_store.get_balance(billing_user_id),
+        "credit_balance": _balance_or_none(billing_user_id),
         "is_admin": is_admin,
         **snap,
     }

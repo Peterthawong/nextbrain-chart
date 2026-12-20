@@ -1,6 +1,6 @@
 """SQLite persistence for V1.0: AI explanation cache + LLM token usage logs.
 
-Cache key (required): f"{symbol}_{timeframe}_{last_candle_timestamp}_{mode}"
+Cache key: hash of the exact AI input (see make_cache_key).
 """
 from __future__ import annotations
 

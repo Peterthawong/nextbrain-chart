@@ -25,20 +25,17 @@ class BodySizeLimitMiddleware:
             await self._refuse(scope, receive, send)
             return
 
-        chunks, size, more = [], 0, True
+        body, more = bytearray(), True
         while more:
             message = await receive()
             if message["type"] != "http.request":  # the client went away
                 return
-            chunk = message.get("body", b"")
-            size += len(chunk)
-            if size > limit:
+            body += message.get("body", b"")
+            if len(body) > limit:
                 await self._refuse(scope, receive, send)
                 return
-            chunks.append(chunk)
             more = message.get("more_body", False)
 
-        body = b"".join(chunks)
         delivered = False
 
         async def replay():
@@ -46,7 +43,7 @@ class BodySizeLimitMiddleware:
             if delivered:
                 return await receive()
             delivered = True
-            return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
 
         await self.app(scope, replay, send)
 

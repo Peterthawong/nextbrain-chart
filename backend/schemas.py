@@ -1,6 +1,7 @@
 """Request shapes for the analysis endpoints.
 
-Everything that can reach the AI prompt is a number, a timestamp or one of a fixed set of words.
+Everything that can reach the AI prompt is a number, a timestamp, one of a fixed set of words,
+or a short symbol/timeframe name without spaces (see main._build_explain_user_content).
 Unknown fields (such as `drawings`, which the browser sends back) are dropped.
 """
 from __future__ import annotations
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 MAX_CANDLES = 1000
 MAX_ITEMS = 2000  # upper bound per list; 1,000 candles produce fewer
 
-Symbol = Annotated[str, Field(pattern=r"^[\w.:/#+&!@^$=\-]{1,64}$")]
+Symbol = Annotated[str, Field(pattern=r"^[\w.:/#+&!@^$=\-]{1,40}$")]
 Timeframe = Annotated[str, Field(pattern=r"^[A-Za-z0-9]{1,8}$")]
 Price = Annotated[float, Field(gt=0, le=1e12, allow_inf_nan=False)]
 TimeMs = Annotated[int, Field(ge=0, le=10**14)]
@@ -28,7 +29,7 @@ class Candle(BaseModel):
     high: Price
     low: Price
     close: Price
-    volume: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    volume: float = Field(default=0.0, ge=0, le=1e18, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _ordered(self):
@@ -68,6 +69,12 @@ class Zone(BaseModel):
     mitigation_status: Literal["unmitigated", "partial", "mitigated"] = "unmitigated"
     mitigation_percent: Percent = 0.0
     mitigation_time: TimeMs | None = None
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.top < self.bottom:
+            raise ValueError("top must not be below bottom")
+        return self
 
 
 class FairValueGap(Zone):
@@ -142,4 +149,4 @@ class AnalyzeRequest(BaseModel):
     @field_validator("structure", mode="before")
     @classmethod
     def _empty_means_missing(cls, value: Any) -> Any:
-        return value or None
+        return None if value == {} else value
