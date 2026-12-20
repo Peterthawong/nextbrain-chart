@@ -17,6 +17,9 @@ import { mountIcPartnersLink } from './partnerLink.js';
 import { mountCtraderAuth } from './ctraderAuth.js';
 import { mountTransparencyBadge } from './transparencyModal.js';
 import { mountLegalFooter } from './legalFooter.js';
+import { finishGoogleLogin } from './login.js';
+
+const signIn = finishGoogleLogin(); // first, so the one-time code leaves the address bar at once
 
 registerLocale(th); // Thai UI (menus, drawing tools, settings); our own strings are written in Thai directly
 
@@ -66,7 +69,7 @@ if (mode === 'mt5') attachMarksOverlay(ws); // bot trades / sweeps come from the
 const alerts = attachAlertsPanel(ws, { local: mode === 'binance', symbols: cfg.symbols }); // binance: browser-side alerts
 initAiTools(ws); // AI chart tools (V.2 step 1)
 mountWatchProposalCard({ create: alerts.create });
-quantPanel = mountQuantPanel(ws); // NextBrain Quant AI sidebar (V.2 step 2; BYOK in pro mode)
+quantPanel = mountQuantPanel(ws, { signIn }); // NextBrain Quant AI sidebar (V.2 step 2; BYOK in pro mode)
 mountChartTabs({
   ws,
   proMode,

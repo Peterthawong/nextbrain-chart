@@ -2,6 +2,7 @@
 import ai_store
 import db
 import pytest
+from conftest import balance, signed_in
 from fastapi import HTTPException
 
 
@@ -25,7 +26,7 @@ def test_cached_answer_is_free(explain, llm):
 
 def test_purchased_credit_is_used_before_free_quota(explain, llm, buy):
     buy("user-1")
-    body = explain().json()
+    body = explain("user-1").json()
     assert (body["charged_source"], body["credit_balance"], body["quota_remaining"]) == ("credit", 59, 15)
 
 
@@ -36,15 +37,15 @@ FAILURES = [HTTPException(status_code=502, detail="down"), RuntimeError("boom")]
 def test_failed_ai_call_returns_the_credit(explain, llm, buy, error):
     buy("user-1")
     llm.error = error
-    assert explain().status_code == 502
-    assert ai_store.get_balance("user-1") == 60
+    assert explain("user-1").status_code == 502
+    assert balance("user-1") == 60
 
 
 @pytest.mark.parametrize("error", FAILURES, ids=["provider error", "unexpected error"])
 def test_failed_ai_call_returns_the_free_quota(client, explain, llm, error):
     llm.error = error
     assert explain().status_code == 502
-    assert client.get("/api/ai/quota?client_id=user-1").json()["quota_remaining"] == 15
+    assert client.get("/api/ai/quota?client_id=visitor-1").json()["quota_remaining"] == 15
 
 
 def test_cancelled_request_returns_the_credit(monkeypatch, engine_result, buy):
@@ -66,15 +67,15 @@ def test_cancelled_request_returns_the_credit(monkeypatch, engine_result, buy):
         transport = httpx.ASGITransport(app=main.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
             job = asyncio.create_task(c.post("/api/ai/analyze", json={
-                "symbol": "X", "timeframe": "15", "structure": engine_result, "client_id": "user-1"}))
+                "symbol": "X", "timeframe": "15", "structure": engine_result}, headers=signed_in("user-1")))
             await started.wait()
-            assert ai_store.get_balance("user-1") == 59
+            assert balance("user-1") == 59
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
 
     asyncio.run(run())
     db.drain()
-    assert ai_store.get_balance("user-1") == 60
+    assert balance("user-1") == 60
 
 
 def test_free_quota_stops_at_15(explain, llm, engine_result):
@@ -92,12 +93,12 @@ def test_unconfigured_ai_does_not_charge(client, explain, llm, monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     assert explain().status_code == 503
-    assert client.get("/api/ai/quota?client_id=user-1").json()["quota_remaining"] == 15
+    assert client.get("/api/ai/quota?client_id=visitor-1").json()["quota_remaining"] == 15
 
 
 def test_candles_can_replace_the_structure(client, llm, candles):
     res = client.post("/api/ai/analyze", json={
-        "symbol": "binance:BTCUSDT", "timeframe": "15", "candles": candles, "client_id": "user-1",
+        "symbol": "binance:BTCUSDT", "timeframe": "15", "candles": candles,
     })
     assert res.status_code == 200
     assert res.json()["last_candle_timestamp"] == candles[-1]["time"]

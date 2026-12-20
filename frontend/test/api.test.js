@@ -3,6 +3,7 @@ import {
   analyzeSmc, explainStructureFree, fetchFreeQuota, getBackendUrl, getClientId,
 } from '../src/freeQuota.js';
 import { createPromptPayOrder, fetchCreditBalance } from '../src/billing.js';
+import { clearSession, saveSession } from '../src/session.js';
 
 const reply = (status, body) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
 const sent = (fetchImpl) => JSON.parse(fetchImpl.mock.calls[0][1].body);
@@ -12,7 +13,9 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', {
     getItem: (k) => data.get(k) ?? null,
     setItem: (k, v) => data.set(k, String(v)),
+    removeItem: (k) => data.delete(k),
   });
+  clearSession();
   vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test/api/');
 });
 
@@ -59,6 +62,8 @@ describe('analysis requests', () => {
 });
 
 describe('balances', () => {
+  beforeEach(() => saveSession({ token: 't', expires_at: Date.now() / 1000 + 60, user: { id: 'usr_1', email: 'a@b.c' } }));
+
   it('reads quota and credits', async () => {
     expect((await fetchFreeQuota({ fetchImpl: reply(200, { quota_remaining: 7 }) })).quotaRemaining).toBe(7);
     expect((await fetchCreditBalance({ fetchImpl: reply(200, { balance: 60 }) })).balance).toBe(60);

@@ -222,20 +222,20 @@ def deduct_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> boo
             return existing["user_id"] == user_id and int(existing["delta"]) < 0
 
         # A deduction and its refund carry the expiry of the purchase they belong to, so the sum per
-        # expiry is what is left of that purchase. Use the one that expires first.
-        lot = conn.execute(
+        # expiry is what is left of that purchase. Use the one that expires first. A negative sum, from
+        # a correction by hand, counts against the others.
+        lots = conn.execute(
             """
-            SELECT expires_at
+            SELECT expires_at, SUM(delta) AS remaining
             FROM credit_ledger
             WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)
             GROUP BY expires_at
-            HAVING SUM(delta) > 0
             ORDER BY (expires_at IS NULL), expires_at
-            LIMIT 1
             """,
             (user_id, now_iso),
-        ).fetchone()
-        if not lot:
+        ).fetchall()
+        lot = next((row for row in lots if row["remaining"] > 0), None)
+        if lot is None or sum(row["remaining"] for row in lots) < 1:
             conn.rollback()
             return False
         conn.execute(
@@ -345,6 +345,7 @@ def recent_credit_ledger(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
 def integrity_report() -> dict[str, int]:
     """Totals to compare before and after a restore. The last three must always be 0. Changes nothing."""
     queries = {
+        "users": "SELECT COUNT(*) AS n FROM users",
         "orders": "SELECT COUNT(*) AS n FROM payment_orders",
         "paid_orders": "SELECT COUNT(*) AS n FROM payment_orders WHERE status = 'paid'",
         "paid_thb": "SELECT COALESCE(SUM(amount_thb), 0) AS n FROM payment_orders WHERE status = 'paid'",

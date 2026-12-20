@@ -6,8 +6,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import ai_store
+import auth
 import db
 import pytest
+from conftest import balance, signed_in, uid
 
 pytestmark = pytest.mark.postgres
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -39,7 +41,7 @@ def count_tables(url):
 @pytest.fixture
 def backup(tmp_path, buy):
     buy("user-1")
-    ai_store.deduct_credit("user-1", "ref", "key-1")
+    ai_store.deduct_credit(uid("user-1"), "ref", "key-1")
     ai_store.cache_set("k", {"analysis": "x"})
     key = tmp_path / "key.txt"
     made = run("age-keygen", "-o", key)
@@ -49,9 +51,9 @@ def backup(tmp_path, buy):
     return Path(done.stdout.strip()), key
 
 
-def test_restored_database_has_the_same_money_and_keeps_working(backup, target, monkeypatch):
+def test_restored_database_has_the_same_money_and_keeps_working(backup, target, client, monkeypatch):
     file, key = backup
-    assert b"user-1" not in file.read_bytes()
+    assert b"user-1@example.test" not in file.read_bytes()
     before = run(sys.executable, SCRIPTS / "db_report.py")
     restored = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=target)
     assert restored.returncode == 0, restored.stderr
@@ -59,13 +61,18 @@ def test_restored_database_has_the_same_money_and_keeps_working(backup, target, 
     assert (before.returncode, after.returncode) == (0, 0)
     assert before.stdout == after.stdout
 
+    user_id, old_session = uid("user-1"), signed_in("user-1")
     db.close()
     monkeypatch.setenv("DATABASE_URL", target)
-    assert ai_store.get_balance("user-1") == 59
-    assert ai_store.deduct_credit("user-1", "ref", "key-1") is True  # already charged before the backup
-    assert ai_store.get_balance("user-1") == 59
-    assert ai_store.deduct_credit("user-1", "ref", "key-2") is True
-    assert ai_store.get_balance("user-1") == 58
+    assert ai_store.get_balance(user_id) == 59
+    assert ai_store.deduct_credit(user_id, "ref", "key-1") is True  # already charged before the backup
+    assert ai_store.get_balance(user_id) == 59
+    assert ai_store.deduct_credit(user_id, "ref", "key-2") is True
+    assert ai_store.get_balance(user_id) == 58
+    # Sessions are not in the backup. Signing in again finds the same account.
+    assert client.get("/api/me", headers=old_session).status_code == 401
+    token, _ = auth.sign_in("google-user-1", "user-1@example.test")
+    assert auth.find_user(token)["id"] == user_id
 
 
 def test_restore_refuses_a_database_that_is_in_use(backup):
@@ -73,7 +80,7 @@ def test_restore_refuses_a_database_that_is_in_use(backup):
     res = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=os.environ["DATABASE_URL"])
     assert res.returncode != 0
     assert "already has" in res.stderr
-    assert ai_store.get_balance("user-1") == 59
+    assert balance("user-1") == 59
 
 
 def test_damaged_backup_restores_nothing(backup, target):

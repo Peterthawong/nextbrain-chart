@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ai_store
 import db
 import pytest
+from conftest import balance, signed_in
 
 
 def grant(user_id, credits=60, order="ord_1"):
@@ -83,6 +84,16 @@ def test_credits_without_expiry_are_used_last(monkeypatch):
     assert ai_store.get_balance("u") == 0
 
 
+def test_a_negative_correction_counts_against_every_purchase():
+    """For example support taking credits back by hand, without an expiry date."""
+    grant("u", credits=10)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO credit_ledger (user_id, delta, reason, idempotency_key, created_at) "
+                     "VALUES ('u', -9, 'correction', 'c', 0)")
+    assert in_parallel(lambda i: ai_store.deduct_credit("u", "ref", f"key-{i}"), 8).count(True) == 1
+    assert ai_store.integrity_report()["ledger_sum"] == 0
+
+
 def test_refund_goes_back_to_the_purchase_it_came_from():
     """Both requests share a ref_id, as two requests for the same chart do."""
     grant("u", credits=1, order="a")
@@ -108,7 +119,7 @@ def test_integrity_report():
     ai_store.deduct_credit("u", "ref", "key")
     ai_store.create_payment_order(order_id="unpaid", user_id="u", omise_charge_id="c2")
     assert ai_store.integrity_report() == {
-        "orders": 2, "paid_orders": 1, "paid_thb": 99, "ledger_rows": 2, "ledger_sum": 59, "last_ledger_id": 2,
+        "users": 0, "orders": 2, "paid_orders": 1, "paid_thb": 99, "ledger_rows": 2, "ledger_sum": 59, "last_ledger_id": 2,
         "paid_without_credits": 0, "credits_without_payment": 0, "users_below_zero": 0,
     }
 
@@ -120,11 +131,6 @@ def test_integrity_report_finds_a_paid_order_without_credits():
     assert ai_store.integrity_report()["paid_without_credits"] == 1
 
 
-def test_characters_postgres_cannot_store_are_removed_from_the_user_id(client, omise):
-    assert client.post("/api/billing/create-promptpay", json={"client_id": "a\x00b"}).json()["user_id"] == "ab"
-    assert client.get("/api/billing/balance?client_id=a%00b").json()["user_id"] == "ab"
-
-
 @pytest.mark.parametrize("url", ["postgresql://u:secret-password@127.0.0.1:1/x", "mysql://u:secret-password@h/x", "oops"])
 @pytest.mark.sqlite
 def test_broken_database_url_never_falls_back_to_sqlite(client, monkeypatch, caplog, url):
@@ -132,7 +138,7 @@ def test_broken_database_url_never_falls_back_to_sqlite(client, monkeypatch, cap
     monkeypatch.setenv("DATABASE_URL", url)
     res = client.get("/ready")
     assert res.status_code == 503
-    assert client.get("/api/billing/balance?client_id=a").status_code == 503
+    assert client.get("/api/billing/balance", headers={"Authorization": "Bearer x"}).status_code == 503
     assert not db.get_db_path().exists()
     assert "secret-password" not in res.text + caplog.text
 
@@ -143,30 +149,31 @@ LIVE_KEYS = ["skey_5abc", "fake-key", "skey_tes"]
 @pytest.mark.sqlite
 @pytest.mark.parametrize("key", LIVE_KEYS)
 def test_live_key_cannot_sell_credits_kept_in_sqlite(client, omise, monkeypatch, key):
+    signed_in("buyer")
     monkeypatch.setenv("OMISE_SECRET_KEY", key)
-    assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
+    assert client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).status_code == 503
     assert omise.requests == []
 
 
 @pytest.mark.sqlite
 def test_lost_database_url_is_noticed_when_the_key_is_live(client, omise, webhook, llm, explain, monkeypatch):
     """Otherwise Omise gets a 200 for an order nobody can find, and stops telling us about the payment."""
-    order = client.post("/api/billing/create-promptpay", json={"client_id": "user-1"}).json()
+    order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
     omise.pay(order["charge_id"])
     monkeypatch.setenv("OMISE_SECRET_KEY", LIVE_KEYS[0])
     assert webhook(order["charge_id"]).status_code == 503
     assert client.get("/ready").status_code == 503
-    assert client.get("/api/billing/balance?client_id=user-1").status_code == 503
-    assert explain().status_code == 503
+    assert client.get("/api/billing/balance", headers=signed_in("buyer")).status_code == 503
+    assert explain("buyer").status_code == 503
     assert llm.prompts == []
     monkeypatch.setenv("OMISE_SECRET_KEY", "skey_test_again")
-    assert ai_store.get_balance("user-1") == 0
+    assert balance("buyer") == 0
 
 
 @pytest.mark.postgres
 def test_live_key_may_be_used_with_postgres(client, omise, monkeypatch):
     monkeypatch.setenv("OMISE_SECRET_KEY", LIVE_KEYS[0])
-    assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 200
+    assert client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).status_code == 200
 
 
 @pytest.mark.postgres

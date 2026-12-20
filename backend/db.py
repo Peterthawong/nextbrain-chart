@@ -1,4 +1,4 @@
-"""Where orders, credits and the AI cache are stored.
+"""Where users, orders, credits and the AI cache are stored.
 
 DATABASE_URL set    -> PostgreSQL, the only place real money data may live.
 DATABASE_URL empty  -> a SQLite file, for development and tests.
@@ -73,6 +73,19 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_credit_ledger_user ON credit_ledger(user_id, created_at);
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    google_sub TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    last_login_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
 """
 
 # Applied in order, once each. Never edit an entry that has reached a real database: add a new one.
@@ -126,6 +139,23 @@ POSTGRES_MIGRATIONS: list[str] = [
         created_at DOUBLE PRECISION NOT NULL
     );
     CREATE INDEX idx_credit_ledger_user ON credit_ledger(user_id, created_at);
+    """,
+    """
+    CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        google_sub TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL,
+        last_login_at DOUBLE PRECISION NOT NULL
+    );
+    CREATE TABLE sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at DOUBLE PRECISION NOT NULL,
+        expires_at DOUBLE PRECISION NOT NULL
+    );
+    CREATE INDEX idx_sessions_user ON sessions(user_id);
+    CREATE INDEX idx_sessions_expires_at ON sessions(expires_at);
     """,
 ]
 

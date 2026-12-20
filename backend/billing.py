@@ -21,13 +21,13 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Body, HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 try:  # imported as package (repo root) or top-level module (cd backend)
-    from . import ai_store, db
+    from . import ai_store, auth, db
 except ImportError:  # pragma: no cover
     import ai_store
+    import auth
     import db
 
 log = logging.getLogger("nextbrain-billing")
@@ -75,49 +75,12 @@ def checkout_enabled() -> bool:
     return _env("BILLING_CHECKOUT_ENABLED").lower() == "true"
 
 
-def admin_user_ids() -> set[str]:
-    """Comma-separated owner/family user_ids from env ADMIN_USER_IDS (bypass AI deductions)."""
-    raw = _env("ADMIN_USER_IDS")
-    return {part.strip() for part in raw.split(",") if part.strip()}
-
-
-def is_admin_user(user_id: str | None) -> bool:
-    return bool(user_id) and str(user_id).strip() in admin_user_ids()
-
-
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-def resolve_user_id(
-    request: Request,
-    *,
-    client_id: str | None = None,
-    user_id: str | None = None,
-) -> str:
-    raw = (
-        user_id
-        or client_id
-        or request.headers.get("x-user-id")
-        or request.headers.get("x-client-id")
-        or ""
-    )
-    # PostgreSQL cannot store NUL or half a surrogate pair.
-    raw = raw.replace("\x00", "").encode("utf-8", "ignore").decode().strip()
-    if raw:
-        return raw[:128]
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    host = forwarded or (request.client.host if request.client else "unknown")
-    return f"ip:{host}"
-
-
-class CreatePromptPayRequest(BaseModel):
-    client_id: str | None = Field(default=None, max_length=128)
-    user_id: str | None = Field(default=None, max_length=128)
 
 
 async def _omise_request(method: str, path: str, *, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -401,36 +364,26 @@ async def process_omise_webhook(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/api/billing/balance")
-async def billing_balance(
-    request: Request,
-    client_id: str | None = None,
-    user_id: str | None = None,
-) -> dict[str, Any]:
-    uid = resolve_user_id(request, client_id=client_id, user_id=user_id)
-    balance = await db.run(ai_store.get_balance, uid)
+async def billing_balance(user: dict[str, Any] = Depends(auth.require_user)) -> dict[str, Any]:
+    balance = await db.run(ai_store.get_balance, user["id"])
     return {
-        "user_id": uid,
+        "user_id": user["id"],
         "balance": balance,
         "credit_balance": balance,
         "credits": balance,
-        "is_admin": is_admin_user(uid),
+        "is_admin": user["is_admin"],
     }
 
 
-@router.post("/api/billing/create-promptpay")
-async def billing_create_promptpay(
-    request: Request,
-    body: CreatePromptPayRequest | None = Body(default=None),
-) -> dict[str, Any]:
-    if not checkout_enabled():
+def _require_checkout() -> None:
+    if not checkout_enabled() or auth.google_config() is None:
         raise HTTPException(status_code=503, detail="ระบบเติมเครดิตยังไม่เปิดให้บริการ")
-    uid = resolve_user_id(
-        request,
-        client_id=body.client_id if body else None,
-        user_id=body.user_id if body else None,
-    )
+
+
+@router.post("/api/billing/create-promptpay", dependencies=[Depends(_require_checkout)])
+async def billing_create_promptpay(user: dict[str, Any] = Depends(auth.require_user)) -> dict[str, Any]:
     try:
-        return await create_promptpay_order(uid)
+        return await create_promptpay_order(user["id"])
     except BillingNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     except BillingError as exc:

@@ -4,6 +4,8 @@
  * - AI explanation of engine JSON (1 free credit, or BYOK direct in quantAgent.js)
  * - free quota state (15 credits/day, resets 00:00 UTC+7)
  */
+import { sessionFetch } from './session.js';
+
 export const FREE_QUOTA_LIMIT = 15;
 export const CLIENT_ID_KEY = 'nbc.clientId';
 export const QUOTA_EXHAUSTED_MESSAGE =
@@ -26,6 +28,7 @@ export function getBackendUrl() {
   return raw.replace(/\/api$/i, '');
 }
 
+/** Counts the free quota of visitors who are not signed in. It gives access to nothing. */
 export function getClientId() {
   try {
     let id = localStorage.getItem(CLIENT_ID_KEY);
@@ -51,6 +54,7 @@ function errorFromResponse(status, payload) {
     : (detail?.message || payload?.message || payload?.error || `เซิร์ฟเวอร์ตอบกลับ HTTP ${status}`);
   const err = new Error(msg);
   err.status = status;
+  if (detail?.code) err.code = detail.code;
   if (status === 405) {
     err.message = 'เซิร์ฟเวอร์ปลายทางไม่รองรับคำขอนี้ (HTTP 405) — กรุณาตรวจสอบว่าได้ตั้งค่า VITE_API_BASE_URL ชี้ไปที่ Backend บน Render แล้ว';
     err.code = 'method_not_allowed';
@@ -79,7 +83,7 @@ async function postJson(path, body, { signal, timeoutMs = 60_000, fetchImpl = fe
 
   let res;
   try {
-    res = await fetchImpl(`${getBackendUrl()}${path}`, {
+    res = await sessionFetch(`${getBackendUrl()}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -88,7 +92,7 @@ async function postJson(path, body, { signal, timeoutMs = 60_000, fetchImpl = fe
       },
       body: JSON.stringify(body),
       signal: ctrl.signal,
-    });
+    }, fetchImpl);
   } catch (err) {
     if (timedOut) {
       throw new Error(`เซิร์ฟเวอร์ตอบช้าเกิน ${Math.round(timeoutMs / 1000)} วินาที — ลองใหม่อีกครั้ง`);
@@ -108,11 +112,11 @@ async function postJson(path, body, { signal, timeoutMs = 60_000, fetchImpl = fe
   return payload;
 }
 
-/** Read the current quota state for this browser/client id. Returns null when backend is unreachable. */
+/** Read the current quota state for this customer or browser. Returns null when backend is unreachable. */
 export async function fetchFreeQuota({ signal, fetchImpl = fetch } = {}) {
   try {
     const url = `${getBackendUrl()}/api/ai/quota?${new URLSearchParams({ client_id: getClientId() })}`;
-    const res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal });
+    const res = await sessionFetch(url, { headers: { Accept: 'application/json' }, signal }, fetchImpl);
     if (!res.ok) return null;
     const data = await readJson(res);
     if (!data || typeof data.quota_remaining !== 'number') return null;
