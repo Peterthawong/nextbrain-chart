@@ -173,6 +173,7 @@ describe('session', () => {
     localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
     saveSession(account('new'));
     expect(getSession().token).toBe('new');
+    expect(localStorage.getItem(SESSION_KEY)).toBeNull(); // nor by another tab
     clearSession();
     expect(getSession()).toBeNull();
   });
@@ -199,6 +200,8 @@ describe('session', () => {
     expect(getSession()).toBeNull();
     saveSession(account());
     expect(await logout({ fetchImpl: reply(503, {}) })).toBe(false);
+    saveSession(account());
+    expect(await logout({ fetchImpl: reply(401, {}) })).toBe(true);
     saveSession(account());
     expect(await logout({ fetchImpl: reply(200, {}) })).toBe(true);
   });

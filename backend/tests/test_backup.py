@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import ai_store
 import auth
 import db
+import limits
 import pytest
 from conftest import balance, signed_in, uid
 
@@ -43,6 +44,7 @@ def backup(tmp_path, buy):
     buy("user-1")
     ai_store.deduct_credit(uid("user-1"), "ref", "key-1")
     ai_store.cache_set("k", {"analysis": "x"})
+    limits.free_reserve({"ip:203.0.113.1": 60, limits.EVERYONE: 500})
     key = tmp_path / "key.txt"
     made = run("age-keygen", "-o", key)
     recipient = made.stderr.split()[-1]
@@ -69,6 +71,8 @@ def test_restored_database_has_the_same_money_and_keeps_working(backup, target, 
     assert ai_store.get_balance(user_id) == 59
     assert ai_store.deduct_credit(user_id, "ref", "key-2") is True
     assert ai_store.get_balance(user_id) == 58
+    with db.connect() as conn:  # addresses are deleted after a few days, so they must not live on in backups
+        assert conn.execute("SELECT COUNT(*) AS n FROM usage_counters").fetchone()["n"] == 0
     # Sessions are not in the backup. Signing in again finds the same account.
     assert client.get("/api/me", headers=old_session).status_code == 401
     token, _ = auth.sign_in("google-user-1", "user-1@example.test")

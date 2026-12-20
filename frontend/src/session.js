@@ -27,7 +27,8 @@ export function saveSession({ token, user }) {
   const session = { token, user: { id: user.id, email: user.email } };
   memory = null;
   try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch {
-    memory = session; // storage is full or blocked; an older session in it no longer counts
+    memory = session; // storage is full or blocked
+    try { localStorage.removeItem(SESSION_KEY); } catch { /* blocked */ } // an older session no longer counts
   }
   notify();
 }

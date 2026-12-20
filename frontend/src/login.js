@@ -79,7 +79,8 @@ export async function finishGoogleLogin({ fetchImpl = fetch, win = window } = {}
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.token || !body.user?.id) {
-      return { error: typeof body?.detail === 'string' ? body.detail : FAILED };
+      const detail = body?.detail;
+      return { error: typeof detail === 'string' ? detail : detail?.message ?? FAILED };
     }
     saveSession(body);
     return { email: body.user.email };
@@ -93,7 +94,12 @@ export async function logout({ fetchImpl = fetch } = {}) {
   if (!getSession()) return true;
   const request = sessionFetch(`${getBackendUrl()}/api/auth/logout`, { method: 'POST' }, fetchImpl);
   clearSession();
-  try { return (await request).ok; } catch { return false; }
+  try {
+    const res = await request;
+    return res.ok || res.status === 401; // 401: the server had already ended it
+  } catch {
+    return false;
+  }
 }
 
 const CSS = `

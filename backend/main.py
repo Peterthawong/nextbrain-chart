@@ -15,10 +15,9 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
-from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -32,7 +31,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 try:  # imported as package (e.g. `uvicorn backend.main:app` from repo root)
-    from . import ai_store, auth, billing, db, smc_engine
+    from . import ai_store, auth, billing, db, limits, smc_engine
     from .request_limits import BodySizeLimitMiddleware
     from .schemas import AnalyzeRequest, SmcAnalyzeRequest, Structure
 except ImportError:  # imported as top-level module (e.g. `cd backend; uvicorn main:app`)
@@ -40,6 +39,7 @@ except ImportError:  # imported as top-level module (e.g. `cd backend; uvicorn m
     import auth
     import billing
     import db
+    import limits
     import smc_engine
     from request_limits import BodySizeLimitMiddleware
     from schemas import AnalyzeRequest, SmcAnalyzeRequest, Structure
@@ -85,13 +85,16 @@ async def _store_unavailable(request: Request, exc: db.StoreError) -> JSONRespon
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
+    purging = asyncio.create_task(limits.purge_forever())
     yield
+    purging.cancel()
     db.close()
 
 
 def create_app() -> FastAPI:
     docs = {} if _flag("API_DOCS_ENABLED") else {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    new_app = FastAPI(title="NextBrain Chart — Backend (cTrader OAuth + SMC Engine + Billing)", lifespan=_lifespan, **docs)
+    new_app = FastAPI(title="NextBrain Chart — Backend (cTrader OAuth + SMC Engine + Billing)", lifespan=_lifespan,
+                      dependencies=[Depends(limits.limit_any)], **docs)
     new_app.add_exception_handler(RequestValidationError, _invalid_request)
     new_app.add_exception_handler(db.StoreError, _store_unavailable)
     new_app.add_middleware(BodySizeLimitMiddleware)
@@ -227,10 +230,9 @@ async def ctrader_token(body: TokenRequest) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# V1.0 Free AI quota + token usage log + SQLite cache
+# V1.0 token usage log + AI cache (the free quota is in limits.py)
 # ---------------------------------------------------------------------------
 
-FREE_QUOTA_LIMIT = 15
 FREE_CACHE_TTL_SECONDS = 15 * 60
 FREE_LLM_MAX_OUTPUT_TOKENS = 500
 # V1.1 routing: DeepSeek primary (fast timeout) -> Anthropic Claude fallback; Gemini paused/opt-in only.
@@ -241,17 +243,6 @@ DEEPSEEK_DEFAULT_MODEL = "deepseek-flash"
 ANTHROPIC_DEFAULT_MODEL = "claude-3-5-haiku-latest"
 ANTHROPIC_API_VERSION = "2023-06-01"
 # Daily quota resets at 00:00 Thailand time (UTC+7, no DST).
-FREE_QUOTA_TZ = timezone(timedelta(hours=7))
-QUOTA_EXHAUSTED_MESSAGE = (
-    "วันนี้ใช้โควตาฟรีครบ 15 ครั้งแล้ว — ใส่ API Key ของคุณเองเพื่อใช้ต่อแบบไม่จำกัด (0 บาท) "
-    "หรือสมัคร 99 บาท/เดือน เพื่อช่วยค่าเซิร์ฟเวอร์"
-)
-
-_quota_lock = threading.Lock()
-# user_key -> (day_key, used_count)
-_quota_usage: dict[str, tuple[str, int]] = {}
-
-
 # The engine is CPU-bound Python, so it runs outside the event loop and a few jobs at a time.
 ENGINE_WORKERS = 2
 ENGINE_MAX_PENDING = 20
@@ -276,67 +267,6 @@ async def _run_engine(candles: list[dict[str, Any]], **options: Any) -> dict[str
     # Counted by the job, not the request: a running thread goes on after its request is cancelled.
     future.add_done_callback(_engine_done)
     return await asyncio.wrap_future(future)
-
-
-def _quota_day_key(now: float | None = None) -> str:
-    return datetime.fromtimestamp(now if now is not None else time.time(), FREE_QUOTA_TZ).strftime("%Y-%m-%d")
-
-
-def _quota_reset_at() -> str:
-    now = datetime.now(FREE_QUOTA_TZ)
-    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return tomorrow.isoformat()
-
-
-def _quota_snapshot(user_key: str) -> dict[str, Any]:
-    day = _quota_day_key()
-    with _quota_lock:
-        used_day, used = _quota_usage.get(user_key, (day, 0))
-        if used_day != day:
-            used = 0
-            _quota_usage[user_key] = (day, 0)
-        else:
-            _quota_usage[user_key] = (used_day, used)
-    return {
-        "quota_remaining": max(0, FREE_QUOTA_LIMIT - used),
-        "quota_limit": FREE_QUOTA_LIMIT,
-        "quota_reset_at": _quota_reset_at(),
-    }
-
-
-def _quota_reserve(user_key: str) -> bool:
-    """Reserve one AI credit from today's quota. Returns False when exhausted."""
-    day = _quota_day_key()
-    with _quota_lock:
-        used_day, used = _quota_usage.get(user_key, (day, 0))
-        if used_day != day:
-            used = 0
-        if used >= FREE_QUOTA_LIMIT:
-            _quota_usage[user_key] = (day, used)
-            return False
-        _quota_usage[user_key] = (day, used + 1)
-        return True
-
-
-def _quota_refund(user_key: str) -> None:
-    """Give back a reserved slot when the upstream LLM call fails."""
-    day = _quota_day_key()
-    with _quota_lock:
-        used_day, used = _quota_usage.get(user_key, (day, 0))
-        if used_day == day and used > 0:
-            _quota_usage[user_key] = (day, used - 1)
-
-
-def _extract_user_key(request: Request, client_id: str | None, user: dict[str, Any] | None) -> str:
-    """Who the free quota is counted for. A visitor's id is only a claim, so it must never reach credits."""
-    if user:
-        return f"user:{user['id']}"
-    cid = (client_id or request.headers.get("x-client-id") or "").strip()
-    if cid:
-        return f"client:{cid[:128]}"
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    host = forwarded or (request.client.host if request.client else "unknown")
-    return f"ip:{host}"
 
 
 def _llm_routing_mode() -> str:
@@ -574,6 +504,13 @@ class LLMCallError(RuntimeError):
         self.model = model
         self.code = code
         self.status_code = status_code
+        # Refused with an error status: not charged. A timeout or a useless answer may well be.
+        self.maybe_billed = status_code is None and code != "not_configured"
+
+
+class LLMUnavailable(HTTPException):
+    """No provider gave an answer. `maybe_billed`: at least one may charge us for trying."""
+    maybe_billed = False
 
 
 async def _call_deepseek_llm(
@@ -753,16 +690,13 @@ async def _call_gemini_llm(
     return text, usage
 
 
-def _llm_unavailable_error(status_code: int = 502) -> HTTPException:
-    if status_code == 503:
-        return HTTPException(
-            status_code=503,
-            detail="ระบบ AI ยังไม่พร้อมใช้งานในขณะนี้ กรุณาลองใหม่อีกครั้งภายหลังครับ",
-        )
-    return HTTPException(
-        status_code=502,
-        detail="ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งครับ",
-    )
+def _llm_unavailable_error(failures: list[LLMCallError]) -> LLMUnavailable:
+    if failures:
+        error = LLMUnavailable(status_code=502, detail="ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งครับ")
+    else:
+        error = LLMUnavailable(status_code=503, detail="ระบบ AI ยังไม่พร้อมใช้งานในขณะนี้ กรุณาลองใหม่อีกครั้งภายหลังครับ")
+    error.maybe_billed = any(failure.maybe_billed for failure in failures)
+    return error
 
 
 async def _call_free_llm(
@@ -776,57 +710,23 @@ async def _call_free_llm(
     the reserved credit/quota and returns a polite retry message.
     """
     explicit = _llm_routing_mode()
-
-    if explicit == "gemini":
-        try:
-            return await _call_gemini_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("Gemini explicit provider failed (%s)", exc.code)
-            raise _llm_unavailable_error() from None
-
-    if explicit == "anthropic":
-        try:
-            return await _call_anthropic_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("Anthropic explicit provider failed (%s)", exc.code)
-            raise _llm_unavailable_error() from None
-
-    if explicit == "deepseek":
-        try:
-            return await _call_deepseek_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("DeepSeek explicit provider failed (%s)", exc.code)
-            raise _llm_unavailable_error() from None
-
-    # Default routing: DeepSeek primary -> Anthropic Claude fallback.
-    attempted = False
-    if _env("DEEPSEEK_API_KEY"):
-        attempted = True
-        try:
-            return await _call_deepseek_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("DeepSeek primary failed (%s) — falling back to Anthropic Claude", exc.code)
+    if explicit:
+        route = [explicit]
     else:
-        log.info("DEEPSEEK_API_KEY not configured — trying Anthropic Claude fallback")
-
-    if _env("ANTHROPIC_API_KEY"):
-        attempted = True
+        route = [name for name, ready in (
+            ("deepseek", _env("DEEPSEEK_API_KEY")),
+            ("anthropic", _env("ANTHROPIC_API_KEY")),
+            ("gemini", _gemini_enabled() and _env("GEMINI_API_KEY")),  # paused unless enabled by env
+        ) if ready]
+    calls = {"deepseek": _call_deepseek_llm, "anthropic": _call_anthropic_llm, "gemini": _call_gemini_llm}
+    failures: list[LLMCallError] = []
+    for name in route:
         try:
-            return await _call_anthropic_llm(system_prompt, user_content, ctx)
+            return await calls[name](system_prompt, user_content, ctx)
         except LLMCallError as exc:
-            log.warning("Anthropic Claude fallback failed (%s)", exc.code)
-    else:
-        log.warning("ANTHROPIC_API_KEY not configured — no Anthropic fallback available")
-
-    # Gemini remains paused unless explicitly enabled by env (future opt-in only).
-    if _gemini_enabled() and _env("GEMINI_API_KEY"):
-        attempted = True
-        try:
-            return await _call_gemini_llm(system_prompt, user_content, ctx)
-        except LLMCallError as exc:
-            log.warning("Gemini opt-in fallback failed (%s)", exc.code)
-
-    raise _llm_unavailable_error(502 if attempted else 503)
+            log.warning("AI provider %s failed (%s)", name, exc.code)
+            failures.append(exc)
+    raise _llm_unavailable_error(failures)
 
 
 def _parse_explain_response(raw_text: str) -> dict[str, Any]:
@@ -868,16 +768,44 @@ def _parse_explain_response(raw_text: str) -> dict[str, Any]:
 # Endpoints
 # ---------------------------------------------------------------------------
 
+def _quota_message(full: str) -> str:
+    again = "กลับมาใช้ฟรีได้หลังเที่ยงคืน"
+    if full == limits.EVERYONE:
+        return f"วันนี้ AI ฟรีของทั้งระบบหมดแล้ว {again} ส่วนผู้ที่มีเครดิตใช้ได้ตามปกติ"
+    if full.startswith("ip:"):
+        return f"วันนี้เครือข่ายที่คุณใช้ ใช้ AI ฟรีครบแล้ว เข้าสู่ระบบเพื่อใช้โควตาของบัญชีคุณเอง หรือ{again}"
+    buy = " หรือเติมเครดิตเพื่อใช้ต่อ" if billing.checkout_enabled() else ""
+    return f"วันนี้ใช้โควตาฟรีครบ {limits.FREE_PER_PERSON} ครั้งแล้ว {again}{buy}"
+
+
+async def _quota(counters: dict[str, int]) -> dict[str, Any]:
+    remaining, full = await db.run(limits.free_state, counters)
+    return {
+        "quota_remaining": remaining,
+        "quota_limit": limits.FREE_PER_PERSON,
+        "quota_reset_at": limits.free_reset_at(),
+        "quota_message": _quota_message(full) if full else None,
+    }
+
+
+async def _quota_or_nothing(counters: dict[str, int]) -> dict[str, Any]:
+    """For display only: an unreadable quota must not replace an answer that is ready."""
+    try:
+        return await _quota(counters)
+    except Exception:  # noqa: BLE001
+        log.exception("Free quota read failed")
+        return {}
+
+
 @app.get("/api/ai/quota")
 async def ai_quota(request: Request, client_id: str | None = None,
                    user: dict[str, Any] | None = Depends(auth.optional_user)) -> dict[str, Any]:
     """Current daily free-credit state for this user, client id or IP."""
-    user_key = _extract_user_key(request, client_id, user)
-    snap = _quota_snapshot(user_key)
-    return {**snap, "provider_configured": _free_ai_configured()}
+    quota = await _quota(limits.free_counters(request, client_id, user))
+    return {**quota, "provider_configured": _free_ai_configured()}
 
 
-@app.post("/api/smc/analyze")
+@app.post("/api/smc/analyze", dependencies=[limits.by_address(limits.ENGINE)])
 async def smc_analyze(body: SmcAnalyzeRequest) -> dict[str, Any]:
     """Deterministic SMC Engine endpoint — pure Python, no LLM, no quota/credits."""
     if not body.candles:
@@ -921,11 +849,28 @@ def _refund(user_id: str, request_id: str) -> None:
         log.critical("Credit refund failed: user=%s request=%s", user_id, request_id, exc_info=True)
 
 
-def _give_back(source: str, *, user_key: str, billing_user_id: str, request_id: str) -> None:
-    if source == "free_quota":
-        _quota_refund(user_key)
-    elif source == "credit":
-        _refund(billing_user_id, request_id)
+def _release_free(counters: Iterable[str], day: str) -> None:
+    try:
+        limits.free_release(counters, day)
+    except Exception:  # noqa: BLE001 - one free answer less for today
+        log.exception("Free quota could not be given back")
+
+
+async def _reserve_free(counters: dict[str, int]) -> str | None:
+    job = db.submit(limits.free_reserve, counters)
+
+    def undo() -> None:
+        wait([job])
+        if not job.exception() and job.result():
+            _release_free(counters, job.result())
+
+    try:
+        return await asyncio.shield(asyncio.wrap_future(job))
+    except asyncio.CancelledError:
+        db.submit(undo)
+        raise
+    # Not undone after a database error: whether it was counted is unknown, and giving back something that
+    # was not taken would raise the ceiling for everyone. At worst a visitor loses one free answer.
 
 
 async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool:
@@ -933,7 +878,8 @@ async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool
 
     def undo() -> None:
         wait([job])  # never in the queue behind us: jobs start in the order they were submitted
-        _refund(user_id, request_id)
+        if job.exception() or job.result():
+            _refund(user_id, request_id)
 
     try:
         return await asyncio.shield(asyncio.wrap_future(job))
@@ -955,7 +901,8 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
     - Every LLM call logs prompt_tokens / candidates_tokens / thinking_tokens.
     """
     mode = body.mode if body.mode in {"smc", "ict"} else "smc"
-    user_key = _extract_user_key(request, body.client_id, user)
+    limits.EXPLAIN.check(user["id"] if user else limits.client_ip(request))
+    counters = limits.free_counters(request, body.client_id, user)
     billing_user_id = user["id"] if user else ""  # only someone who signed in has credits
     is_admin = bool(user and user["is_admin"])
 
@@ -988,7 +935,6 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         log.exception("AI cache read failed")
         cached_payload = None
     if cached_payload is not None:
-        snap = _quota_snapshot(user_key)
         return {
             **cached_payload,
             "structure": structure,
@@ -997,11 +943,11 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
             "charged_source": "cache",
             "credit_balance": await _balance_or_none(billing_user_id),
             "is_admin": is_admin,
-            **snap,
+            **await _quota_or_nothing(counters),
         }
 
     if not _free_ai_configured():
-        raise _llm_unavailable_error(503)
+        raise _llm_unavailable_error([])
 
     # Charge source: ADMIN_USER_IDS bypass everything; otherwise purchased ledger credit first,
     # then the 15/day free quota. Cache hits never reach this block.
@@ -1018,21 +964,28 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
     except Exception:  # noqa: BLE001 - without the ledger we cannot tell who pays, so do no work
         log.exception("Credit ledger unavailable")
         raise HTTPException(status_code=503, detail="ระบบเครดิตไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง") from None
+    day = None
     if not charged_source:
-        if not _quota_reserve(user_key):
-            snap = _quota_snapshot(user_key)
-            raise HTTPException(
-                status_code=429,
-                detail={
-                    "code": "quota_exhausted",
-                    "message": QUOTA_EXHAUSTED_MESSAGE,
-                    "credit_balance": await _balance_or_none(billing_user_id),
-                    "quota_limit": FREE_QUOTA_LIMIT,
-                    "quota_remaining": 0,
-                    **snap,
-                },
-            )
+        day = await _reserve_free(counters)
+        if day is None:
+            remaining, full = await db.run(limits.free_state, counters)
+            full = full or next(iter(counters))  # given back by someone else meanwhile
+            raise HTTPException(status_code=429, detail={
+                "code": "quota_exhausted",
+                "message": _quota_message(full),
+                "credit_balance": await _balance_or_none(billing_user_id),
+                "quota_remaining": remaining,
+                "quota_limit": limits.FREE_PER_PERSON,
+                "quota_reset_at": limits.free_reset_at(),
+            })
         charged_source = "free_quota"
+
+    def give_back(maybe_billed: bool) -> None:
+        if charged_source == "credit":
+            _refund(billing_user_id, request_id)
+        elif charged_source == "free_quota":
+            # The total is our ceiling on cost, so it keeps counting what the provider may charge us for.
+            _release_free([name for name in counters if not (maybe_billed and name == limits.EVERYONE)], day)
 
     ctx = {
         "symbol": body.symbol,
@@ -1040,8 +993,6 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         "mode": mode,
         "last_candle_timestamp": last_ts,
     }
-    give_back = partial(_give_back, charged_source, user_key=user_key, billing_user_id=billing_user_id,
-                        request_id=request_id)
     try:
         raw_text, usage = await _call_free_llm(
             system_prompt,
@@ -1050,13 +1001,13 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         )
         parsed = _parse_explain_response(raw_text)
     except asyncio.CancelledError:
-        db.submit(give_back)  # not awaited: a cancelled request may not wait
+        db.submit(give_back, maybe_billed=True)  # not awaited: a cancelled request may not wait
         raise
-    except HTTPException:
-        await db.run(give_back)
+    except LLMUnavailable as exc:
+        await db.run(give_back, maybe_billed=exc.maybe_billed)
         raise
     except Exception:  # noqa: BLE001 - never charge a credit on unexpected failure
-        await db.run(give_back)
+        await db.run(give_back, maybe_billed=True)
         log.exception("Free AI explanation failed unexpectedly")
         raise HTTPException(status_code=502, detail="อธิบายโครงสร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง") from None
 
@@ -1073,7 +1024,6 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         await db.run(ai_store.cache_set, cache_key, payload)
     except Exception:  # noqa: BLE001 - the customer already paid for this answer
         log.exception("AI cache write failed")
-    snap = _quota_snapshot(user_key)
     return {
         **payload,
         "structure": structure,
@@ -1082,5 +1032,5 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
         "charged_source": charged_source,
         "credit_balance": await _balance_or_none(billing_user_id),
         "is_admin": is_admin,
-        **snap,
+        **await _quota_or_nothing(counters),
     }

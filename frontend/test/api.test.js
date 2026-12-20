@@ -50,6 +50,7 @@ describe('analysis requests', () => {
 
   it.each([
     [429, { detail: { code: 'quota_exhausted', message: 'หมดแล้ว', quota_remaining: 0 } }, 'quota_exhausted', 'หมดแล้ว'],
+    [429, { detail: { code: 'rate_limited', message: 'รอสักครู่' } }, 'rate_limited', 'รอสักครู่'],
     [405, {}, 'method_not_allowed', 'VITE_API_BASE_URL'],
     [422, { detail: 'ข้อมูลไม่ถูกต้อง' }, undefined, 'ข้อมูลไม่ถูกต้อง'],
   ])('turns HTTP %i into a readable error', async (status, body, code, text) => {
@@ -66,6 +67,8 @@ describe('balances', () => {
 
   it('reads quota and credits', async () => {
     expect((await fetchFreeQuota({ fetchImpl: reply(200, { quota_remaining: 7 }) })).quotaRemaining).toBe(7);
+    expect((await fetchFreeQuota({ fetchImpl: reply(200, { quota_remaining: 0, quota_message: 'เครือข่ายนี้ครบแล้ว' }) })).message)
+      .toBe('เครือข่ายนี้ครบแล้ว');
     expect((await fetchCreditBalance({ fetchImpl: reply(200, { balance: 60 }) })).balance).toBe(60);
   });
 

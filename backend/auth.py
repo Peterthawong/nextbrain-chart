@@ -26,9 +26,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 try:  # imported as package (repo root) or top-level module (cd backend)
-    from . import db
+    from . import db, limits
 except ImportError:  # pragma: no cover
     import db
+    import limits
 
 log = logging.getLogger("nextbrain-auth")
 
@@ -187,7 +188,7 @@ async def auth_config() -> dict[str, Any]:
     return {"google": {"client_id": cfg["client_id"], "redirect_uri": cfg["redirect_uri"]} if cfg else None}
 
 
-@router.post("/api/auth/google")
+@router.post("/api/auth/google", dependencies=[limits.by_address(limits.SIGN_IN)])
 async def google_sign_in(body: GoogleSignIn) -> dict[str, Any]:
     cfg = google_config()
     if cfg is None:

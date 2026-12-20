@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS usage_counters (
+    day TEXT NOT NULL,
+    counter TEXT NOT NULL,
+    used INTEGER NOT NULL,
+    PRIMARY KEY (day, counter)
+);
 """
 
 # Applied in order, once each. Never edit an entry that has reached a real database: add a new one.
@@ -156,6 +162,14 @@ POSTGRES_MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_sessions_user ON sessions(user_id);
     CREATE INDEX idx_sessions_expires_at ON sessions(expires_at);
+    """,
+    """
+    CREATE TABLE usage_counters (
+        day TEXT COLLATE "C" NOT NULL,
+        counter TEXT NOT NULL,
+        used INTEGER NOT NULL CHECK (used >= 0),
+        PRIMARY KEY (day, counter)
+    );
     """,
 ]
 
