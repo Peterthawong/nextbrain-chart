@@ -1,10 +1,11 @@
 """SQLite persistence for V1.0: AI explanation cache + LLM token usage logs.
 
-Cache key (required): f"{symbol}_{timeframe}_{last_candle_timestamp}_{mode}"
+Cache key: hash of the exact AI input (see make_cache_key).
 """
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import os
 import sqlite3
@@ -25,8 +26,9 @@ def get_db_path() -> Path:
     return Path(raw) if raw else DEFAULT_DB_PATH
 
 
-def make_cache_key(symbol: str, timeframe: str, last_candle_timestamp: Any, mode: str) -> str:
-    return f"{symbol}_{timeframe}_{last_candle_timestamp}_{mode}"
+def make_cache_key(*parts: str) -> str:
+    """Hash of the exact AI input. JSON encoding keeps ("a_b", "c") and ("a", "b_c") apart."""
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 @contextmanager

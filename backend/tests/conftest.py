@@ -67,8 +67,10 @@ def isolated_env(monkeypatch, tmp_path):
     monkeypatch.setenv("OMISE_SECRET_KEY", "fake-key-for-tests")
     monkeypatch.setenv("OMISE_WEBHOOK_SECRET", base64.b64encode(WEBHOOK_SECRET).decode())
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key-for-tests")
+    monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "true")
     # A developer's backend/.env must not change the result.
-    for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER", "AI_PROVIDER"):
+    for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER",
+                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     main._quota_usage.clear()
     yield

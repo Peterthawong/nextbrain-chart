@@ -74,7 +74,9 @@ BYOK (AI Quant) เก็บ API Key ของทุกค่าย (Gemini, Dee
 uvicorn backend.main:app --reload --port 8000
 ```
 
-- `GET /health` → `{"status":"ok","client_id_configured":true}`
+- `GET /health` → `{"status":"ok"}`
+- ปิดเป็นค่าเริ่มต้น เปิดด้วยค่า `true` ใน env ของ backend: `BILLING_CHECKOUT_ENABLED` (สร้างรายการเติมเงิน), `API_DOCS_ENABLED` (`/docs`, `/redoc`, `/openapi.json`)
+- ต้องตั้ง `CTRADER_ENABLED=true` ใน `backend/.env` ก่อน มิฉะนั้น endpoint ด้านล่างจะตอบ 404
 - `POST /api/ctrader/token` body `{"code":"..."}` → แลก token กับ `https://openapi.ctrader.com/apps/token`
 - ต้องมี `frontend/.env` (หรือ `.env.local`) สำหรับ `VITE_CTRADER_CLIENT_ID`, `VITE_CTRADER_REDIRECT_URI`, `VITE_BACKEND_URL` — ห้ามใส่ `CTRADER_CLIENT_SECRET` ฝั่ง frontend เด็ดขาด
 - `backend/.env` ถูก ignore โดย Git; ดูตัวอย่างคีย์ที่ `backend/.env.example` (ใส่ secret เฉพาะใน `.env` เท่านั้น)

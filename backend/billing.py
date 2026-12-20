@@ -69,6 +69,11 @@ def omise_configured() -> bool:
     return bool(cfg["secret_key"])
 
 
+def checkout_enabled() -> bool:
+    """New orders stay closed until BILLING_CHECKOUT_ENABLED=true. Webhooks are not affected."""
+    return _env("BILLING_CHECKOUT_ENABLED").lower() == "true"
+
+
 def admin_user_ids() -> set[str]:
     """Comma-separated owner/family user_ids from env ADMIN_USER_IDS (bypass AI deductions)."""
     raw = _env("ADMIN_USER_IDS")
@@ -411,6 +416,8 @@ async def billing_create_promptpay(
     request: Request,
     body: CreatePromptPayRequest | None = Body(default=None),
 ) -> dict[str, Any]:
+    if not checkout_enabled():
+        raise HTTPException(status_code=503, detail="ระบบเติมเครดิตยังไม่เปิดให้บริการ")
     uid = resolve_user_id(
         request,
         client_id=body.client_id if body else None,
