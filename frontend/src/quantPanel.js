@@ -393,23 +393,20 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     syncDot();
     updateExplainState();
   };
-  const applyQuota = ({ quotaRemaining, quotaLimit, resetAt } = {}) => {
+  const applyQuota = ({ quotaRemaining, quotaLimit, resetAt, message } = {}) => {
     if (typeof quotaRemaining === 'number' && Number.isFinite(quotaRemaining)) {
       quota.remaining = Math.max(0, quotaRemaining);
     }
     if (typeof quotaLimit === 'number' && Number.isFinite(quotaLimit)) quota.limit = quotaLimit;
     if (resetAt !== undefined) quota.resetAt = resetAt;
+    quotaExhausted.textContent = message || QUOTA_EXHAUSTED_MESSAGE;
     syncQuotaUI();
   };
   async function refreshQuota() {
     if (hasKey()) { syncQuotaUI(); return; }
     const res = await fetchFreeQuota();
-    if (res) {
-      quota.remaining = res.quotaRemaining;
-      quota.limit = res.quotaLimit;
-      quota.resetAt = res.resetAt;
-    }
-    syncQuotaUI();
+    if (res) applyQuota(res);
+    else syncQuotaUI();
   }
 
   const syncCfgFields = () => {
@@ -839,10 +836,11 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
           applyQuota({
             quotaRemaining: err.quotaRemaining ?? 0,
             quotaLimit: err.quotaLimit ?? quota.limit,
+            message: err.message,
           });
         }
         void refreshCreditBalance();
-        const message = err?.code === 'quota_exhausted' ? QUOTA_EXHAUSTED_MESSAGE : (err?.message || String(err));
+        const message = err?.message || String(err);
         if (err?.code !== 'session_expired') addMessage('error', message, 'AI อธิบายไม่สำเร็จ'); // already told above
       }
     } finally {

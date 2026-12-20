@@ -24,11 +24,12 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 try:  # imported as package (repo root) or top-level module (cd backend)
-    from . import ai_store, auth, db
+    from . import ai_store, auth, db, limits
 except ImportError:  # pragma: no cover
     import ai_store
     import auth
     import db
+    import limits
 
 log = logging.getLogger("nextbrain-billing")
 
@@ -382,6 +383,7 @@ def _require_checkout() -> None:
 
 @router.post("/api/billing/create-promptpay", dependencies=[Depends(_require_checkout)])
 async def billing_create_promptpay(user: dict[str, Any] = Depends(auth.require_user)) -> dict[str, Any]:
+    limits.CHECKOUT.check(user["id"])
     try:
         return await create_promptpay_order(user["id"])
     except BillingNotConfiguredError as exc:

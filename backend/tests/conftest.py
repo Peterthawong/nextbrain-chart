@@ -24,6 +24,7 @@ import ai_store  # noqa: E402
 import auth  # noqa: E402
 import billing  # noqa: E402
 import db  # noqa: E402
+import limits  # noqa: E402
 import main  # noqa: E402
 
 WEBHOOK_SECRET = b"test-webhook-secret-not-a-real-one"
@@ -133,12 +134,14 @@ def isolated_env(database, monkeypatch):
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "true")
     # A developer's backend/.env must not change the result.
     for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER",
-                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED"):
+                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED",
+                 "CLIENT_IP_HEADER", "FREE_QUOTA_PER_IP", "FREE_QUOTA_TOTAL"):
         monkeypatch.delenv(name, raising=False)
-    main._quota_usage.clear()
+    monkeypatch.setattr(limits, "_clock", lambda: 1000.0)  # no new period in the middle of a test
+    for limit in limits.ALL_LIMITS:
+        limit.reset()
     _tokens.clear()
     yield
-    main._quota_usage.clear()
 
 
 @pytest.fixture

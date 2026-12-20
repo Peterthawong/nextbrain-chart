@@ -79,7 +79,8 @@ export async function finishGoogleLogin({ fetchImpl = fetch, win = window } = {}
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.token || !body.user?.id) {
-      return { error: typeof body?.detail === 'string' ? body.detail : FAILED };
+      const detail = body?.detail;
+      return { error: typeof detail === 'string' ? detail : detail?.message ?? FAILED };
     }
     saveSession(body);
     return { email: body.user.email };

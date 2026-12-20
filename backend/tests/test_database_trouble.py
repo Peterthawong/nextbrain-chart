@@ -12,7 +12,7 @@ import main
 import pytest
 from conftest import balance, signed_in, uid
 
-TABLES = "ai_cache, credit_ledger, payment_orders, sessions, users"
+TABLES = "ai_cache, credit_ledger, payment_orders, sessions, usage_counters, users"
 
 
 @pytest.fixture
@@ -72,11 +72,21 @@ def test_customer_gets_no_answer_when_the_database_is_locked_beforehand(client, 
     assert client.get("/api/ai/quota", headers=signed_in("user-1")).json()["quota_remaining"] == 15
 
 
-def test_visitors_are_served_while_the_database_is_locked(explain, llm, engine_result, db):
-    """They have no credits, so nothing about them needs the database."""
+def test_no_free_answers_while_the_quota_cannot_be_counted(client, explain, llm, candles, db):
+    """Free answers cost us money. The chart analysis costs nothing and goes on."""
+    res = client.post("/api/smc/analyze", json={"symbol": "X", "timeframe": "15", "candles": candles})
     db.on()
+    assert explain(structure=res.json()).status_code == 503
+    assert client.post("/api/smc/analyze", json={"symbol": "X", "timeframe": "15", "candles": candles}).status_code == 200
+    db.off()
+    assert llm.prompts == []
+
+
+def test_free_answer_is_delivered_when_the_database_locks_afterwards(explain, llm, db, monkeypatch):
+    lock_during_ai_call(monkeypatch, llm, db)
     res = explain()
-    assert (res.status_code, res.json()["charged_source"], res.json()["credit_balance"]) == (200, "free_quota", 0)
+    assert (res.status_code, res.json()["analysis"]) == (200, "answer 1")
+    assert "quota_remaining" not in res.json()
     db.off()
 
 

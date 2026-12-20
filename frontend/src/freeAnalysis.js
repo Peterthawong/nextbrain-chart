@@ -101,6 +101,7 @@ export async function runStructureExplanation({ structureInfo, onQuota, signal }
       quotaRemaining: data.quota_remaining,
       quotaLimit: data.quota_limit ?? 15,
       resetAt: data.quota_reset_at ?? null,
+      message: data.quota_message ?? null,
     });
   }
   return {

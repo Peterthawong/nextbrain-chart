@@ -9,7 +9,7 @@ import { sessionFetch } from './session.js';
 export const FREE_QUOTA_LIMIT = 15;
 export const CLIENT_ID_KEY = 'nbc.clientId';
 export const QUOTA_EXHAUSTED_MESSAGE =
-  'วันนี้ใช้โควตาฟรีครบ 15 ครั้งแล้ว — ใส่ API Key ของคุณเองเพื่อใช้ต่อแบบไม่จำกัด (0 บาท) หรือสมัคร 99 บาท/เดือน เพื่อช่วยค่าเซิร์ฟเวอร์';
+  'วันนี้ใช้โควตาฟรีครบแล้ว กลับมาใช้ฟรีได้หลังเที่ยงคืน'; // the server sends a more exact one
 
 let warnedMissingApiBase = false;
 
@@ -59,8 +59,7 @@ function errorFromResponse(status, payload) {
     err.message = 'เซิร์ฟเวอร์ปลายทางไม่รองรับคำขอนี้ (HTTP 405) — กรุณาตรวจสอบว่าได้ตั้งค่า VITE_API_BASE_URL ชี้ไปที่ Backend บน Render แล้ว';
     err.code = 'method_not_allowed';
   }
-  if (status === 429 || detail?.code === 'quota_exhausted') {
-    err.code = 'quota_exhausted';
+  if (detail?.code === 'quota_exhausted') {
     err.message = detail?.message || QUOTA_EXHAUSTED_MESSAGE;
     if (typeof detail?.quota_remaining === 'number') err.quotaRemaining = detail.quota_remaining;
     if (typeof detail?.quota_limit === 'number') err.quotaLimit = detail.quota_limit;
@@ -125,6 +124,7 @@ export async function fetchFreeQuota({ signal, fetchImpl = fetch } = {}) {
       quotaLimit: data.quota_limit ?? FREE_QUOTA_LIMIT,
       providerConfigured: Boolean(data.provider_configured),
       resetAt: data.quota_reset_at ?? null,
+      message: data.quota_message ?? null,
     };
   } catch {
     return null;
