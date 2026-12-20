@@ -16,6 +16,7 @@ describe('content security policy', () => {
     const files = readdirSync(new URL('../src/', import.meta.url)).filter((f) => f !== 'ctraderAuth.js'); // not mounted
     const used = new Set(files.flatMap((f) => read(`../src/${f}`).match(/(?:https|wss):\/\/[a-z0-9.-]+\.[a-z]+/g) ?? []));
     expect(used.size).toBeGreaterThan(8);
+    used.delete('https://accounts.google.com'); // the visitor goes there; no script or request does
     expect([...used].filter((url) => !allowed.includes(url))).toEqual([]);
   });
 

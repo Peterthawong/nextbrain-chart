@@ -15,8 +15,9 @@ trap 'rm -f "$file.part"' EXIT
 
 "$(dirname "$0")/check_pg_version.sh" pg_dump "$DATABASE_URL"
 
-# The AI cache can be rebuilt, so only its table definition is saved.
-pg_dump --format=custom --no-owner --no-acl --exclude-table-data=ai_cache "$DATABASE_URL" \
+# Table definitions only: the AI cache can be rebuilt, and restored sessions could
+# bring back one that its owner has signed out of.
+pg_dump --format=custom --no-owner --no-acl --exclude-table-data=ai_cache --exclude-table-data=sessions "$DATABASE_URL" \
   | age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" --output "$file.part"
 mv "$file.part" "$file"
 echo "$file"

@@ -1,10 +1,12 @@
 /**
  * Billing & credit ledger frontend helpers (single plan: 99 THB / 60 credits / 12 months).
+ * Credits belong to a signed-in account (session.js).
  * - GET  /api/billing/balance
  * - POST /api/billing/create-promptpay
  * Modal shows PromptPay QR and polls balance every 4 seconds until credits increase.
  */
-import { getBackendUrl, getClientId } from './freeQuota.js';
+import { getBackendUrl } from './freeQuota.js';
+import { getSession, sessionFetch } from './session.js';
 import { createUserIdRow } from './userId.js';
 
 export const TOPUP_PLAN_TEXT = '99 บาท / 60 เครดิต · อายุการใช้งาน 12 เดือน · ไม่หักเครดิตหากระบบขัดข้อง';
@@ -26,37 +28,28 @@ function billingError(status, payload) {
 }
 
 export async function fetchCreditBalance({ signal, fetchImpl = fetch } = {}) {
+  if (!getSession()) return { balance: 0, isAdmin: false };
   try {
-    const q = new URLSearchParams({ client_id: getClientId() });
-    const res = await fetchImpl(`${getBackendUrl()}/api/billing/balance?${q}`, {
-      headers: { Accept: 'application/json', 'X-Client-Id': getClientId() },
+    const res = await sessionFetch(`${getBackendUrl()}/api/billing/balance`, {
+      headers: { Accept: 'application/json' },
       signal,
-    });
+    }, fetchImpl);
     if (!res.ok) return null;
     const data = await readJson(res);
     const raw = data?.balance ?? data?.credit_balance ?? data?.credits;
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-    return {
-      balance: Math.max(0, raw),
-      userId: data?.user_id ?? getClientId(),
-      isAdmin: Boolean(data?.is_admin),
-    };
+    return { balance: Math.max(0, raw), isAdmin: Boolean(data?.is_admin) };
   } catch {
     return null;
   }
 }
 
 export async function createPromptPayOrder({ signal, fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(`${getBackendUrl()}/api/billing/create-promptpay`, {
+  const res = await sessionFetch(`${getBackendUrl()}/api/billing/create-promptpay`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-Client-Id': getClientId(),
-    },
-    body: JSON.stringify({ client_id: getClientId() }),
+    headers: { Accept: 'application/json' },
     signal,
-  });
+  }, fetchImpl);
   const payload = await readJson(res);
   if (!res.ok) throw billingError(res.status, payload);
   if (!payload || typeof payload !== 'object') throw new Error('เซิร์ฟเวอร์ส่งข้อมูล PromptPay ไม่ถูกต้อง');

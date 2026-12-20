@@ -1,19 +1,20 @@
 """Features that stay off until someone turns them on."""
 import main
 import pytest
+from conftest import signed_in
 from fastapi.testclient import TestClient
 
 
 def test_checkout_is_closed_by_default(client, omise, monkeypatch):
     monkeypatch.delenv("BILLING_CHECKOUT_ENABLED")
-    res = client.post("/api/billing/create-promptpay", json={"client_id": "buyer"})
+    res = client.post("/api/billing/create-promptpay", headers=signed_in("buyer"))
     assert res.status_code == 503
     assert "ยังไม่เปิด" in res.json()["detail"]
     assert omise.requests == []
 
 
 def test_webhook_still_works_while_checkout_is_closed(client, omise, webhook, monkeypatch):
-    order = client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).json()
+    order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
     omise.pay(order["charge_id"])
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "false")
     assert webhook(order["charge_id"]).json()["credited"] is True
@@ -27,7 +28,7 @@ def test_ctrader_is_closed_by_default(client, body):
 @pytest.mark.parametrize("value", ["false", "1", "yes", "on", ""])
 def test_only_true_opens_checkout(client, omise, monkeypatch, value):
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", value)
-    assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
+    assert client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).status_code == 503
 
 
 def test_ctrader_code_length_is_limited_when_enabled(client, monkeypatch):

@@ -1,8 +1,12 @@
 /**
- * Displays the local user_id (same identifier used for credits/billing) with a small copy button.
+ * Displays the id to quote to support, with a small copy button: the account id of a signed-in
+ * customer, otherwise the random id of this browser.
  * Shown in Quant Panel Settings and the PromptPay top-up modal for support reference.
  */
 import { getClientId } from './freeQuota.js';
+import { getSession, onSessionChange } from './session.js';
+
+const currentId = () => getSession()?.user.id ?? getClientId();
 
 const CSS = `
 .nbc-uid-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:10.5px;color:#94a3b8;line-height:1.4}
@@ -40,7 +44,7 @@ export function createUserIdRow({ label = 'รหัสผู้ใช้ (user_
   if (!document.getElementById('nbc-uid-css')) {
     document.head.append(Object.assign(document.createElement('style'), { id: 'nbc-uid-css', textContent: CSS }));
   }
-  const uid = getClientId();
+  const uid = currentId();
   const row = Object.assign(document.createElement('div'), { className: 'nbc-uid-row' });
   const text = Object.assign(document.createElement('span'), { textContent: label });
   const code = Object.assign(document.createElement('code'), {
@@ -55,7 +59,7 @@ export function createUserIdRow({ label = 'รหัสผู้ใช้ (user_
     title: 'คัดลอกรหัสผู้ใช้สำหรับติดต่อ support',
   });
   btn.onclick = async () => {
-    const ok = await copyToClipboard(getClientId());
+    const ok = await copyToClipboard(currentId());
     btn.textContent = ok ? 'คัดลอกแล้ว ✓' : 'คัดลอกไม่สำเร็จ';
     btn.classList.toggle('copied', ok);
     setTimeout(() => {
@@ -64,5 +68,6 @@ export function createUserIdRow({ label = 'รหัสผู้ใช้ (user_
     }, 1600);
   };
   row.append(text, code, btn);
+  onSessionChange(() => { code.textContent = currentId(); code.title = currentId(); });
   return row;
 }

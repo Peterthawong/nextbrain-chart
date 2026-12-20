@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ["FRONTEND_ORIGIN"] = "http://localhost:5173"  # read once, when main is imported
 
+import ai_store  # noqa: E402
+import auth  # noqa: E402
 import billing  # noqa: E402
 import db  # noqa: E402
 import main  # noqa: E402
@@ -100,6 +102,25 @@ def database(request, monkeypatch, tmp_path):
     db.close()
 
 
+_tokens = {}
+
+
+def signed_in(name):
+    """Request headers of a customer who signed in, once per test."""
+    if name not in _tokens:
+        _tokens[name] = auth.sign_in(f"google-{name}", f"{name}@example.test")[0]
+    return {"Authorization": f"Bearer {_tokens[name]}"}
+
+
+def uid(name):
+    signed_in(name)
+    return auth.find_user(_tokens[name])["id"]
+
+
+def balance(name):
+    return ai_store.get_balance(uid(name))
+
+
 @pytest.fixture(autouse=True)
 def isolated_env(database, monkeypatch):
     monkeypatch.setenv("OMISE_SECRET_KEY", "skey_test_fake_key_for_tests")
@@ -109,9 +130,11 @@ def isolated_env(database, monkeypatch):
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "true")
     # A developer's backend/.env must not change the result.
     for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER",
-                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED"):
+                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED",
+                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"):
         monkeypatch.delenv(name, raising=False)
     main._quota_usage.clear()
+    _tokens.clear()
     yield
     main._quota_usage.clear()
 
@@ -149,9 +172,9 @@ def webhook(client):
 
 @pytest.fixture
 def buy(client, omise, webhook):
-    """Create an order, mark it paid at the fake Omise and deliver the webhook."""
-    def run(user_id):
-        order = client.post("/api/billing/create-promptpay", json={"client_id": user_id}).json()
+    """Sign in, create an order, mark it paid at the fake Omise and deliver the webhook."""
+    def run(name):
+        order = client.post("/api/billing/create-promptpay", headers=signed_in(name)).json()
         omise.pay(order["charge_id"])
         assert webhook(order["charge_id"]).json()["credited"] is True
         return order
@@ -189,11 +212,12 @@ def engine_result(client, candles):
 
 @pytest.fixture
 def explain(client, engine_result):
-    def run(client_id="user-1", structure=None, **extra):
+    def run(name=None, structure=None, **extra):
+        """Ask as a signed-in customer, or as a visitor when no name is given."""
         data = structure if structure is not None else engine_result
-        return client.post("/api/ai/analyze", json={
+        return client.post("/api/ai/analyze", headers=signed_in(name) if name else {}, json={
             "symbol": "binance:BTCUSDT", "timeframe": "15", "mode": "smc",
             "structure": data, "last_candle_timestamp": data.get("last_candle_timestamp"),
-            "client_id": client_id, **extra,
+            "client_id": "visitor-1", **extra,
         })
     return run

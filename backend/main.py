@@ -32,11 +32,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 try:  # imported as package (e.g. `uvicorn backend.main:app` from repo root)
-    from . import ai_store, billing, db, smc_engine
+    from . import ai_store, auth, billing, db, smc_engine
     from .request_limits import BodySizeLimitMiddleware
     from .schemas import AnalyzeRequest, SmcAnalyzeRequest, Structure
 except ImportError:  # imported as top-level module (e.g. `cd backend; uvicorn main:app`)
     import ai_store
+    import auth
     import billing
     import db
     import smc_engine
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
     )
+    new_app.include_router(auth.router)
     new_app.include_router(billing.router)
     return new_app
 
@@ -325,7 +327,10 @@ def _quota_refund(user_key: str) -> None:
             _quota_usage[user_key] = (day, used - 1)
 
 
-def _extract_user_key(request: Request, client_id: str | None) -> str:
+def _extract_user_key(request: Request, client_id: str | None, user: dict[str, Any] | None) -> str:
+    """Who the free quota is counted for. A visitor's id is only a claim, so it must never reach credits."""
+    if user:
+        return f"user:{user['id']}"
     cid = (client_id or request.headers.get("x-client-id") or "").strip()
     if cid:
         return f"client:{cid[:128]}"
@@ -864,9 +869,10 @@ def _parse_explain_response(raw_text: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @app.get("/api/ai/quota")
-async def ai_quota(request: Request, client_id: str | None = None) -> dict[str, Any]:
-    """Current daily free-credit state for this IP or client id."""
-    user_key = _extract_user_key(request, client_id)
+async def ai_quota(request: Request, client_id: str | None = None,
+                   user: dict[str, Any] | None = Depends(auth.optional_user)) -> dict[str, Any]:
+    """Current daily free-credit state for this user, client id or IP."""
+    user_key = _extract_user_key(request, client_id, user)
     snap = _quota_snapshot(user_key)
     return {**snap, "provider_configured": _free_ai_configured()}
 
@@ -896,6 +902,8 @@ async def smc_analyze(body: SmcAnalyzeRequest) -> dict[str, Any]:
 
 async def _balance_or_none(user_id: str) -> int | None:
     """For display only: an unreadable balance must not replace an answer that is ready."""
+    if not user_id:
+        return 0
     try:
         return await db.run(ai_store.get_balance, user_id)
     except Exception:  # noqa: BLE001
@@ -936,7 +944,8 @@ async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool
 
 
 @app.post("/api/ai/analyze")
-async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
+async def ai_analyze(request: Request, body: AnalyzeRequest,
+                     user: dict[str, Any] | None = Depends(auth.optional_user)) -> dict[str, Any]:
     """Step 1 AI explanation: sends ONLY deterministic smc_engine JSON to the LLM.
 
     - Costs 1 credit from the 15/day free quota (BYOK frontend calls provider directly instead).
@@ -944,9 +953,9 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     - Every LLM call logs prompt_tokens / candidates_tokens / thinking_tokens.
     """
     mode = body.mode if body.mode in {"smc", "ict"} else "smc"
-    user_key = _extract_user_key(request, body.client_id)
-    billing_user_id = billing.resolve_user_id(request, client_id=body.client_id)
-    is_admin = billing.is_admin_user(billing_user_id)
+    user_key = _extract_user_key(request, body.client_id, user)
+    billing_user_id = user["id"] if user else ""  # only someone who signed in has credits
+    is_admin = bool(user and user["is_admin"])
 
     parsed_structure = body.structure
     if parsed_structure is None:
@@ -1000,7 +1009,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     try:
         if is_admin:
             charged_source = "admin"
-        elif await db.run(ai_store.get_balance, billing_user_id) >= 1 and await _deduct_credit(
+        elif user and await db.run(ai_store.get_balance, billing_user_id) >= 1 and await _deduct_credit(
             billing_user_id, credit_ref, request_id,
         ):
             charged_source = "credit"

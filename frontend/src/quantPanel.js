@@ -16,6 +16,8 @@ import { createTradePlanCalculator } from './tradePlanCalculator.js';
 import { clearAiDrawings, getCandles, addPosition } from './aiTools.js';
 import { fetchCreditBalance, openPromptPayModal } from './billing.js';
 import { createUserIdRow } from './userId.js';
+import { fetchLoginConfig, logout, openLoginModal } from './login.js';
+import { getSession, onSessionChange } from './session.js';
 import { getTopBarLeftSlot } from './topBar.js';
 import { isProMode } from './proMode.js';
 import { createLogoMark } from './brand.js';
@@ -116,6 +118,11 @@ const css = `
 .nbq-status-row b{color:#e2e8f0;font-weight:600}
 .nbq-status-item{white-space:nowrap}
 .nbq-status-sep{color:#334155}
+.nbq-account{display:none;align-items:center;gap:6px;font-size:10.5px;color:#8b9ab0;line-height:1.3}
+.nbq-account.show{display:flex}
+.nbq-account span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nbq-account button{flex-shrink:0;padding:3px 0;border:0;background:none;color:#93c5fd;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.nbq-account button:hover{color:#fff}
 .nbq-foot-warning{font-size:9px;color:#526074;line-height:1.35}
 `;
 
@@ -139,7 +146,8 @@ function appendRichText(el, text) {
   }
 }
 
-export function mountQuantPanel(ws) {
+/** @param {{ signIn?: Promise<object|null> }} options result of finishGoogleLogin(), shown as a message */
+export function mountQuantPanel(ws, { signIn = null } = {}) {
   const styleEl = Object.assign(document.createElement('style'), { textContent: css });
   document.head.append(styleEl);
 
@@ -299,13 +307,41 @@ export function mountQuantPanel(ws) {
     }
   };
   async function refreshCreditBalance() {
+    const asked = getSession()?.token;
     const res = await fetchCreditBalance();
-    if (res) {
+    if (res && getSession()?.token === asked) { // signing in or out meanwhile makes the answer outdated
       creditIsAdmin = Boolean(res.isAdmin);
       applyCreditBalance(res.balance);
     }
   }
+  // ---- Account: credits belong to a signed-in customer, everything else works without one
+  let loginAvailable = false;
+  const accountText = el('span');
+  const accountBtn = el('button', { type: 'button' });
+  const accountRow = el('div', { className: 'nbq-account' }, accountText, accountBtn);
+  const syncAccountUI = () => {
+    const user = getSession()?.user;
+    accountText.textContent = user ? user.email : 'มีเครดิตอยู่แล้ว?';
+    accountText.title = user ? user.email : '';
+    accountBtn.textContent = user ? 'ออกจากระบบ' : 'เข้าสู่ระบบ';
+    accountRow.classList.toggle('show', Boolean(user) || loginAvailable);
+  };
+  accountBtn.onclick = () => { if (getSession()) void logout(); else openLoginModal(); };
+  const stopSessionUpdates = onSessionChange(() => {
+    creditIsAdmin = false;
+    creditBalance = 0;
+    syncCreditUI();
+    syncAccountUI();
+    if (!getSession()) { try { topUpModal?.close(); } catch { /* ignore */ } }
+    void refreshCreditBalance();
+    if (!hasKey()) void refreshQuota();
+  });
+
   topUpBtn.onclick = () => {
+    if (!getSession()) {
+      openLoginModal({ reason: 'เข้าสู่ระบบก่อนเติมเครดิต เพื่อให้เครดิตอยู่กับบัญชีของคุณและใช้ได้ทุกเครื่อง' });
+      return;
+    }
     if (topUpModal) { try { topUpModal.close(); } catch { /* ignore */ } }
     topUpModal = openPromptPayModal({
       currentBalance: creditBalance,
@@ -331,6 +367,7 @@ export function mountQuantPanel(ws) {
   const footer = el('div', { className: 'nbq-foot' },
     quotaProgress,
     statusRow,
+    accountRow,
     quotaExhausted,
     el('div', { className: 'nbq-foot-warning', textContent: 'ผู้ช่วยอาจผิดพลาดได้ โปรดตรวจสอบโครงสร้างกราฟก่อนตัดสินใจด้วยตนเอง' }),
   );
@@ -867,6 +904,14 @@ export function mountQuantPanel(ws) {
   updateBadge();
   if (!hasKey()) void refreshQuota();
   void refreshCreditBalance();
+  syncAccountUI();
+  void fetchLoginConfig().then((config) => { loginAvailable = Boolean(config); syncAccountUI(); });
+  void signIn?.then((result) => {
+    if (!result || result.cancelled) return;
+    setOpen(true);
+    if (result.email) addMessage('assistant', `เข้าสู่ระบบแล้ว: ${result.email}`, 'บัญชี');
+    else addMessage('error', result.error, 'เข้าสู่ระบบไม่สำเร็จ');
+  });
 
   // Keep badge fresh when user switches symbol / timeframe (chart tabs or Vela picker)
   try { ws.active.chart.on('market:changed', () => updateBadge()); } catch { /* chart not ready */ }
@@ -882,6 +927,7 @@ export function mountQuantPanel(ws) {
       clearTimeout(calcTimer);
       stopPricePick();
       abortCtrl?.abort();
+      stopSessionUpdates();
       try { topUpModal?.close(); } catch { /* ignore */ }
       removeCalcDrawing();
       window.removeEventListener('nbc:ai-drawings-cleared', onAiDrawingsCleared);

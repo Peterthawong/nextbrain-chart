@@ -10,8 +10,9 @@ import db as store
 import httpx
 import main
 import pytest
+from conftest import balance, signed_in, uid
 
-TABLES = "ai_cache, credit_ledger, payment_orders"
+TABLES = "ai_cache, credit_ledger, payment_orders, sessions, users"
 
 
 @pytest.fixture
@@ -52,47 +53,57 @@ def lock_during_ai_call(monkeypatch, llm, db):
 def test_paid_answer_is_delivered_when_the_database_locks_afterwards(explain, llm, buy, db, monkeypatch):
     buy("user-1")
     lock_during_ai_call(monkeypatch, llm, db)
-    res = explain()
+    res = explain("user-1")
     assert res.status_code == 200
     assert res.json()["analysis"] == "answer 1"
     assert res.json()["credit_balance"] is None
     db.off()
-    assert ai_store.get_balance("user-1") == 59
+    assert balance("user-1") == 59
 
 
-def test_nothing_is_charged_when_the_database_is_locked_beforehand(client, explain, llm, engine_result, db):
+def test_customer_gets_no_answer_when_the_database_is_locked_beforehand(client, explain, llm, engine_result, db):
+    signed_in("user-1")
     db.on()
-    res = explain()
+    res = explain("user-1")
     assert res.status_code == 503
     assert isinstance(res.json()["detail"], str)
     assert llm.prompts == []
     db.off()
-    assert client.get("/api/ai/quota?client_id=user-1").json()["quota_remaining"] == 15
+    assert client.get("/api/ai/quota", headers=signed_in("user-1")).json()["quota_remaining"] == 15
+
+
+def test_visitors_are_served_while_the_database_is_locked(explain, llm, engine_result, db):
+    """They have no credits, so nothing about them needs the database."""
+    db.on()
+    res = explain()
+    assert (res.status_code, res.json()["charged_source"], res.json()["credit_balance"]) == (200, "free_quota", 0)
+    db.off()
 
 
 def test_failed_refund_is_logged_for_follow_up(explain, llm, buy, db, monkeypatch, caplog):
     buy("user-1")
     llm.error = RuntimeError("boom")
     lock_during_ai_call(monkeypatch, llm, db)
-    assert explain().status_code == 502
+    assert explain("user-1").status_code == 502
     db.off()
     record, = [r for r in caplog.records if r.levelname == "CRITICAL"]
-    assert "user-1" in record.getMessage()
+    assert uid("user-1") in record.getMessage()
 
 
 def test_webhook_fails_while_locked_and_works_when_omise_sends_it_again(client, omise, webhook, db):
-    order = client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).json()
+    order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
     omise.pay(order["charge_id"])
     db.on()
     assert webhook(order["charge_id"]).status_code == 503
     db.off()
     assert webhook(order["charge_id"]).json()["credited"] is True
-    assert ai_store.get_balance("buyer") == 60
+    assert balance("buyer") == 60
 
 
 def test_no_qr_code_while_the_database_is_locked(client, omise, db):
+    signed_in("buyer")
     db.on()
-    assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
+    assert client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).status_code == 503
     db.off()
     assert omise.requests == []
 
@@ -107,12 +118,13 @@ def test_ready_reports_the_database_and_health_does_not(client, db):
 
 
 def test_slow_database_does_not_stop_other_requests(monkeypatch):
+    headers = signed_in("buyer")
     release = threading.Event()
     monkeypatch.setattr(ai_store, "get_balance", lambda user_id: release.wait(10) and 0)
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
-            slow = asyncio.create_task(c.get("/api/billing/balance?client_id=a"))
+            slow = asyncio.create_task(c.get("/api/billing/balance", headers=headers))
             await asyncio.sleep(0.05)
             started = time.perf_counter()
             assert (await c.get("/health")).status_code == 200
@@ -140,7 +152,7 @@ def test_request_cancelled_during_the_deduction_keeps_the_credit(monkeypatch, en
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
             job = asyncio.create_task(c.post("/api/ai/analyze", json={
-                "symbol": "X", "timeframe": "15", "structure": engine_result, "client_id": "user-1"}))
+                "symbol": "X", "timeframe": "15", "structure": engine_result}, headers=signed_in("user-1")))
             while not entered.is_set():
                 await asyncio.sleep(0.01)
             job.cancel()
@@ -151,8 +163,8 @@ def test_request_cancelled_during_the_deduction_keeps_the_credit(monkeypatch, en
 
     asyncio.run(run())
     store.drain()
-    assert [row["reason"] for row in ai_store.recent_credit_ledger("user-1")] == ["refund_error", "ai_explain", "purchase"]
-    assert ai_store.get_balance("user-1") == 60
+    assert [row["reason"] for row in ai_store.recent_credit_ledger(uid("user-1"))] == ["refund_error", "ai_explain", "purchase"]
+    assert balance("user-1") == 60
     assert llm.prompts == []
 
 
@@ -168,9 +180,9 @@ def test_connection_lost_while_saving_the_deduction(monkeypatch, explain, buy, l
         raise store.StoreError("connection lost")
 
     monkeypatch.setattr(ai_store, "deduct_credit", lose_connection)
-    assert explain().status_code == 503
+    assert explain("user-1").status_code == 503
     store.drain()
-    assert ai_store.get_balance("user-1") == 60
+    assert balance("user-1") == 60
     assert llm.prompts == []
 
 
@@ -189,7 +201,7 @@ def test_cancelled_refund_does_not_hold_up_the_server(monkeypatch, engine_result
         monkeypatch.setattr(main, "_call_free_llm", never_answers)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
             job = asyncio.create_task(c.post("/api/ai/analyze", json={
-                "symbol": "X", "timeframe": "15", "structure": engine_result, "client_id": "user-1"}))
+                "symbol": "X", "timeframe": "15", "structure": engine_result}, headers=signed_in("user-1")))
             await started.wait()
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
@@ -200,4 +212,4 @@ def test_cancelled_refund_does_not_hold_up_the_server(monkeypatch, engine_result
     asyncio.run(run())
     assert time.perf_counter() - began < 5
     store.drain()
-    assert ai_store.get_balance("user-1") == 60
+    assert balance("user-1") == 60

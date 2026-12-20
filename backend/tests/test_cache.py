@@ -43,7 +43,7 @@ def locked(*args, **kwargs):
 def test_answer_survives_a_failed_cache_write(explain, llm, buy, monkeypatch):
     buy("user-1")
     monkeypatch.setattr(ai_store, "cache_set", locked)
-    res = explain()
+    res = explain("user-1")
     assert res.status_code == 200
     assert (res.json()["analysis"], res.json()["credit_balance"]) == ("answer 1", 59)
 

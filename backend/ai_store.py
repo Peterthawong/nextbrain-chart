@@ -345,6 +345,7 @@ def recent_credit_ledger(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
 def integrity_report() -> dict[str, int]:
     """Totals to compare before and after a restore. The last three must always be 0. Changes nothing."""
     queries = {
+        "users": "SELECT COUNT(*) AS n FROM users",
         "orders": "SELECT COUNT(*) AS n FROM payment_orders",
         "paid_orders": "SELECT COUNT(*) AS n FROM payment_orders WHERE status = 'paid'",
         "paid_thb": "SELECT COALESCE(SUM(amount_thb), 0) AS n FROM payment_orders WHERE status = 'paid'",
