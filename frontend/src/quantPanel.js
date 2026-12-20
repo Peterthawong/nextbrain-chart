@@ -1,13 +1,21 @@
 /**
- * NextBrain Quant Sidebar (V.2 Step 2): collapsible left AI chat panel (BYOK, browser-only).
- * Includes:
- *   - Provider & API Key settings (Gemini, DeepSeek, OpenRouter, Groq) stored strictly in localStorage
- *   - Transparent step-by-step execution log (Labor Illusion) with compact OHLCV table & total time
- *   - "✨ Quant" toggle button matching existing bottom-right controls
+ * NextBrain Quant Sidebar — V1.0 (Deterministic SMC + Credit-ready + Clean UI)
+ *
+ * Step 1 (free): "วิเคราะห์ SMC ใหม่" / "วิเคราะห์ ICT ใหม่" -> backend smc_engine.py computes
+ *   structure + exact zones deterministically and draws them on Vela. No LLM, no credits.
+ * AI explain (optional, 1 credit or BYOK): sends ONLY the engine JSON to the LLM for a Thai explanation.
+ * Step 2 (free): "เครื่องคำนวณแผน" -> user enters/drags Entry/SL/TP/Risk themselves; computes R:R
+ *   and Position Size. AI never picks entries/exits.
  */
-import { PROVIDERS, loadQuantConfig, saveQuantConfig, runQuantAgent } from './quantAgent.js';
-import { listAiDrawings } from './aiTools.js';
+import { PROVIDERS, loadQuantConfig, saveQuantConfig, explainStructureWithProvider } from './quantAgent.js';
 import { parseSymbol } from './marketData.js';
+import { ANALYSIS_MODES, getAnalysisMode, setAnalysisMode } from './analysisMode.js';
+import { fetchFreeQuota, FREE_QUOTA_LIMIT, QUOTA_EXHAUSTED_MESSAGE } from './freeQuota.js';
+import { runStructureAnalysis, runStructureExplanation, buildStructureSummary } from './freeAnalysis.js';
+import { createTradePlanCalculator } from './tradePlanCalculator.js';
+import { clearAiDrawings, getCandles, addPosition } from './aiTools.js';
+import { fetchCreditBalance, openPromptPayModal } from './billing.js';
+import { createUserIdRow } from './userId.js';
 
 const css = `
 .nbq-toggle{position:fixed;right:278px;bottom:80px;z-index:60;padding:4px 11px;font:12px system-ui,sans-serif;color:#e2e8f0;background:rgba(15,19,28,.92);border:1px solid #3b4b6b;border-radius:6px;cursor:pointer;display:flex;align-items:center;gap:5px;transition:background .15s,border-color .15s}
@@ -16,17 +24,11 @@ const css = `
 .nbq-toggle .nbq-dot{width:6px;height:6px;border-radius:50%;background:#64748b}
 .nbq-toggle .nbq-dot.ready{background:#22c55e}
 .nbq-toggle.active .nbq-dot.ready{background:#bbf7d0}
-
-@media (max-width:720px){
-  .nbq-toggle{right:12px;bottom:114px}
-}
-@media (min-width:960px){
-  body.nbq-open #app{margin-left:340px;width:calc(100% - 340px)}
-}
+@media (max-width:720px){.nbq-toggle{right:12px;bottom:114px}}
+@media (min-width:960px){body.nbq-open #app{margin-left:340px;width:calc(100% - 340px)}}
 
 .nbq-side{position:fixed;left:0;top:0;bottom:0;width:340px;max-width:100vw;z-index:64;display:none;flex-direction:column;background:#0f131c;color:#cbd5e1;border-right:1px solid #2a3142;box-shadow:6px 0 24px #0009;font:12px/1.45 system-ui,-apple-system,sans-serif}
 .nbq-side.open{display:flex}
-
 .nbq-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid #1e2536;background:#0b0e14}
 .nbq-title{display:flex;flex-direction:column;min-width:0}
 .nbq-title b{font-size:13px;color:#f1f5f9;display:flex;align-items:center;gap:5px}
@@ -36,11 +38,32 @@ const css = `
 .nbq-icon:hover{background:#1f283d;color:#fff}
 .nbq-icon.active{background:#1e3a8a;border-color:#2563eb;color:#fff}
 
+.nbq-modebar{display:flex;flex-direction:column;gap:4px;padding:7px 12px;border-bottom:1px solid #1e2536;background:#0d111a}
+.nbq-mode-row{display:flex;align-items:center;gap:8px}
+.nbq-mode-label{font-size:10px;font-weight:700;letter-spacing:.04em;color:#94a3b8;text-transform:uppercase}
+.nbq-mode-switch{display:inline-flex;border:1px solid #2a3142;border-radius:6px;overflow:hidden;background:#0b0e14}
+.nbq-mode-btn{padding:3px 10px;border:0;background:transparent;color:#94a3b8;font:11px system-ui,sans-serif;cursor:pointer;transition:background .15s,color .15s}
+.nbq-mode-btn:hover{color:#e2e8f0}
+.nbq-mode-btn.active{background:#2563eb;color:#fff;cursor:default}
+.nbq-mode-info{font-size:10px;color:#64748b;line-height:1.35}
+
+.nbq-step-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 12px;border-bottom:1px solid #1e2536;background:#101624}
+.nbq-step-btn{padding:6px 8px;border-radius:6px;border:1px solid #2b4a78;background:#101c31;color:#bfdbfe;font:11.5px system-ui,sans-serif;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.nbq-step-btn:hover:not(:disabled){background:#172554;border-color:#60a5fa;color:#fff}
+.nbq-step-btn:disabled{opacity:.45;cursor:default}
+.nbq-step-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+.nbq-step-btn.primary:hover:not(:disabled){background:#1d4ed8;border-color:#1d4ed8}
+.nbq-step-btn.plan{background:#14532d;border-color:#166534;color:#bbf7d0}
+.nbq-step-btn.plan:hover:not(:disabled){background:#166534;border-color:#22c55e;color:#fff}
+.nbq-step-btn.plan.active{outline:2px solid #22c55e;outline-offset:1px}
+.nbq-step-btn.wide{grid-column:1/-1}
+.nbq-step-btn.explain{background:#1e293b;border-color:#475569;color:#e2e8f0}
+
 .nbq-cfg{display:none;flex-direction:column;gap:7px;padding:10px 12px;border-bottom:1px solid #1e2536;background:#121723}
 .nbq-cfg.open{display:flex}
 .nbq-cfg label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8}
 .nbq-cfg select,.nbq-cfg input{background:#0b0e14;color:#e2e8f0;border:1px solid #2a3142;border-radius:5px;padding:5px 7px;font:12px system-ui,sans-serif;min-width:0}
-.nbq-cfg select:focus,.nbq-cfg input:focus,.nbq-input:focus{outline:none;border-color:#2563eb}
+.nbq-cfg select:focus,.nbq-cfg input:focus{outline:none;border-color:#2563eb}
 .nbq-keyrow{display:flex;gap:5px}
 .nbq-keyrow input{flex:1}
 .nbq-cfg-actions{display:flex;gap:6px;align-items:center;margin-top:2px}
@@ -48,89 +71,39 @@ const css = `
 .nbq-btn:hover{background:#293349}
 .nbq-btn.primary{background:#2563eb;border-color:#2563eb;color:#fff}
 .nbq-btn.primary:hover{background:#1d4ed8}
-.nbq-btn:disabled{opacity:.55;cursor:default}
 .nbq-note{font-size:10.5px;color:#64748b;line-height:1.35}
 .nbq-warn{font-size:10.5px;color:#fbbf24;background:#261f0e;border:1px solid #594414;border-radius:5px;padding:5px 7px;line-height:1.35;display:none}
 .nbq-warn.show{display:block}
 .nbq-cfg-msg{font-size:11px;color:#4ade80}
 
 .nbq-msgs{flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:10px}
-.nbq-empty{color:#94a3b8;font-size:12px;background:#131824;border:1px dashed #2a3142;border-radius:8px;padding:10px;line-height:1.5}
+.nbq-empty{color:#94a3b8;font-size:11.5px;background:#131824;border:1px dashed #2a3142;border-radius:8px;padding:10px;line-height:1.55}
 .nbq-empty b{color:#e2e8f0}
-.nbq-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 8px}
-.nbq-chip{padding:4px 8px;border-radius:999px;font:11px system-ui,sans-serif;background:#151c2c;border:1px solid #2a3142;color:#cbd5e1;cursor:pointer}
-.nbq-chip:hover{border-color:#3b82f6;color:#fff}
-.nbq-presets{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:7px 12px;border-top:1px solid #1e2536;background:#0d111a}
-.nbq-presets-label{font-size:10px;font-weight:700;letter-spacing:.04em;color:#60a5fa;text-transform:uppercase;margin-right:1px}
-.nbq-preset{padding:3px 8px;border-radius:5px;font:10.5px system-ui,sans-serif;background:#101c31;border:1px solid #2b4a78;color:#bfdbfe;cursor:pointer}
-.nbq-preset:hover{border-color:#60a5fa;background:#172554;color:#fff}
-
-.nbq-msg{display:flex;flex-direction:column;gap:5px}
+.nbq-msg{display:flex;flex-direction:column;gap:4px}
 .nbq-msg.user{align-items:flex-end}
-.nbq-bubble{max-width:92%;padding:8px 10px;border-radius:8px;word-break:break-word;white-space:pre-wrap}
-.nbq-msg.user .nbq-bubble{background:#1d4ed8;color:#fff;border-bottom-right-radius:2px}
-.nbq-msg.assistant .nbq-bubble{background:#151b28;color:#e2e8f0;border:1px solid #242c3e;border-bottom-left-radius:2px;max-width:100%}
-.nbq-msg.error .nbq-bubble{background:#2d1518;color:#fca5a5;border:1px solid #7f1d1d;max-width:100%}
-
-.nbq-steps{background:#0b0e14;border:1px solid #1e2536;border-radius:7px;padding:7px 8px;display:flex;flex-direction:column;gap:5px}
-.nbq-step{display:flex;flex-direction:column;gap:4px;font-size:11px;color:#cbd5e1}
-.nbq-step-line{display:flex;align-items:flex-start;gap:6px}
-.nbq-st{width:12px;height:12px;flex-shrink:0;margin-top:2px;display:grid;place-items:center;font-size:10px}
-.nbq-st.run{border:2px solid #334155;border-top-color:#60a5fa;border-radius:50%;animation:nbq-spin .8s linear infinite}
-.nbq-st.done{color:#4ade80}
-.nbq-st.err{color:#f87171}
-.nbq-step-sum{font-size:10.5px;color:#64748b;border-top:1px solid #182032;padding-top:4px;margin-top:2px;display:flex;justify-content:space-between;gap:6px}
-.nbq-live{display:flex;align-items:flex-start;gap:6px;font-size:11px;color:#93c5fd;padding:2px 0}
-.nbq-live-txt{display:flex;flex-direction:column;gap:1px;min-width:0}
-.nbq-live-sub{font-size:10px;color:#64748b;animation:nbq-pulse 1.6s ease-in-out infinite}
-@keyframes nbq-pulse{0%,100%{opacity:.65}50%{opacity:1}}
-
-.nbq-ohlc{width:100%;border-collapse:collapse;font:10px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;color:#94a3b8;margin-left:18px;max-width:calc(100% - 18px);background:#0f131c;border:1px solid #1e2536;border-radius:4px;overflow:hidden}
-.nbq-ohlc th,.nbq-ohlc td{padding:2px 4px;text-align:right;border-bottom:1px solid #161d2c}
-.nbq-ohlc th:first-child,.nbq-ohlc td:first-child{text-align:left}
-.nbq-ohlc th{color:#64748b;font-weight:500;background:#111723}
-.nbq-ohlc tr:last-child td{border-bottom:0;color:#e2e8f0}
-
-.nbq-foot{padding:8px 12px 10px;border-top:1px solid #1e2536;background:#0b0e14;display:flex;flex-direction:column;gap:6px}
-.nbq-compose{display:flex;gap:6px;align-items:flex-end}
-.nbq-input{flex:1;resize:none;min-height:34px;max-height:110px;background:#111622;color:#f1f5f9;border:1px solid #2a3142;border-radius:6px;padding:7px 8px;font:12px/1.35 system-ui,sans-serif}
-.nbq-send{height:34px;padding:0 12px;border-radius:6px;border:0;background:#2563eb;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;flex-shrink:0}
-.nbq-send:hover{background:#1d4ed8}
-.nbq-send.stop{background:#b91c1c}
-.nbq-send:disabled{opacity:.5;cursor:default}
-
+.nbq-meta{font-size:9.5px;color:#64748b;padding:0 2px}
+.nbq-bubble{max-width:100%;padding:8px 10px;border-radius:8px;word-break:break-word;white-space:pre-wrap;font-size:11.5px}
+.nbq-msg.assistant .nbq-bubble{background:#151b28;color:#e2e8f0;border:1px solid #242c3e;border-bottom-left-radius:2px}
+.nbq-msg.error .nbq-bubble{background:#2d1518;color:#fca5a5;border:1px solid #7f1d1d}
+.nbq-progress{display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:8px;background:#0b0e14;border:1px solid #1e2536;color:#93c5fd;font-size:11px}
+.nbq-spin{width:12px;height:12px;border:2px solid #334155;border-top-color:#60a5fa;border-radius:50%;animation:nbq-spin .8s linear infinite;flex-shrink:0}
 @keyframes nbq-spin{to{transform:rotate(360deg)}}
+
+.nbq-credit{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 7px;border:1px solid #1e3a5f;border-radius:6px;background:#0b1322;font-size:10.5px;color:#bfdbfe}
+.nbq-credit b{color:#fff;font-size:11px}
+.nbq-topup-btn{padding:3px 8px;border:1px solid #2563eb;border-radius:5px;background:#1d4ed8;color:#fff;font:10.5px system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.nbq-topup-btn:hover{background:#2563eb}
+.nbq-quota{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:#93c5fd}
+.nbq-quota-text{white-space:nowrap}
+.nbq-quota-exhausted{display:none;font-size:10.5px;line-height:1.4;color:#fbbf24;background:#261f0e;border:1px solid #594414;border-radius:5px;padding:6px 8px}
+.nbq-foot{padding:8px 12px 10px;border-top:1px solid #1e2536;background:#0b0e14;display:flex;flex-direction:column;gap:6px}
+.nbq-foot-note{font-size:9.5px;color:#64748b;line-height:1.35}
 `;
-
-function fmtNum(n) {
-  if (!Number.isFinite(n)) return '-';
-  const abs = Math.abs(n);
-  if (abs >= 1000) return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
-  if (abs >= 1) return n.toFixed(abs >= 100 ? 2 : 3);
-  return n.toPrecision(4);
-}
-
-function fmtVol(v) {
-  if (!Number.isFinite(v)) return '-';
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
-  return v.toFixed(v >= 10 ? 0 : 2);
-}
-
-function fmtTime(ms) {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
 
 function fmtTf(tf) {
   const s = String(tf ?? '');
   if (/^\d+$/.test(s)) return s === '60' ? '1h' : s === '240' ? '4h' : `${s}m`;
   return s || '15m';
-}
-
-function fmtElapsed(ms) {
-  const s = Math.max(1, Math.round(ms / 1000));
-  return `${s}วิ`;
 }
 
 /** Safe inline text renderer supporting `**bold**` without raw innerHTML. */
@@ -147,61 +120,6 @@ function appendRichText(el, text) {
   }
 }
 
-function buildOhlcTable(candles) {
-  const tbl = document.createElement('table');
-  tbl.className = 'nbq-ohlc';
-  const thead = document.createElement('thead');
-  const hrow = document.createElement('tr');
-  for (const h of ['เวลา', 'O', 'H', 'L', 'C', 'V']) {
-    const th = document.createElement('th');
-    th.textContent = h;
-    hrow.append(th);
-  }
-  thead.append(hrow);
-  tbl.append(thead);
-  const tbody = document.createElement('tbody');
-  for (const c of candles) {
-    const tr = document.createElement('tr');
-    for (const val of [fmtTime(c.time), fmtNum(c.open), fmtNum(c.high), fmtNum(c.low), fmtNum(c.close), fmtVol(c.volume)]) {
-      const td = document.createElement('td');
-      td.textContent = val;
-      tr.append(td);
-    }
-    tbody.append(tr);
-  }
-  tbl.append(tbody);
-  return tbl;
-}
-
-const CLEAR_CHIP = 'ล้างโซน AI ทั้งหมดบนกราฟนี้';
-const QUICK_PROMPTS = [
-  'หาแนวรับ-แนวต้านแล้ววาดโซน พร้อมเสนอเฝ้าดู',
-  'วิเคราะห์แท่งเทียนล่าสุด 15m สั้นๆ',
-  CLEAR_CHIP,
-];
-const ICT_PRESETS = [
-  {
-    label: 'Liquidity Sweep',
-    prompt: 'สแกน Liquidity Sweep (BSL/SSL) ล่าสุดจากแท่งเทียนจริง แล้ววาดด้วย addZone พร้อมป้ายสั้นๆ',
-  },
-  {
-    label: 'EQH/EQL',
-    prompt: 'สแกนหา EQH/EQL ล่าสุดจากแท่งเทียนจริง แล้ววาดด้วย addZone พร้อมป้ายสั้นๆ',
-  },
-  {
-    label: 'FVG',
-    prompt: 'สแกนหา Fair Value Gap (FVG) ล่าสุดจากแท่งเทียนจริง แล้ววาดโซนด้วย addZone พร้อมป้ายสั้นๆ',
-  },
-  {
-    label: 'OB',
-    prompt: 'สแกนหา Order Block (OB) ล่าสุดจากแท่งเทียนจริง แล้ววาดโซนด้วย addZone พร้อมป้ายสั้นๆ',
-  },
-  {
-    label: 'Opening Range',
-    prompt: 'วาดกรอบ Opening Range 09:30–09:45 ET (21:30–21:45 น. เวลาไทย) จากแท่งเทียนจริงด้วย addZone พร้อมป้ายสั้นๆ',
-  },
-];
-
 export function mountQuantPanel(ws) {
   const styleEl = Object.assign(document.createElement('style'), { textContent: css });
   document.head.append(styleEl);
@@ -216,7 +134,15 @@ export function mountQuantPanel(ws) {
   let isOpen = false;
   let running = false;
   let abortCtrl = null;
-  const history = []; // [{ role, text }]
+  let analysisMode = getAnalysisMode();
+  const quota = { remaining: FREE_QUOTA_LIMIT, limit: FREE_QUOTA_LIMIT, resetAt: null };
+  let lastStructure = null;
+  const structureDrawingIds = [];
+  let calcDrawingId = null;
+  let calcChart = null;
+  let calcTimer = null;
+  let pickUnsub = null;
+  let activePick = null;
 
   const hasKey = () => Boolean((config.keys?.[config.provider] ?? '').trim());
 
@@ -234,19 +160,78 @@ export function mountQuantPanel(ws) {
   const toggleBtn = el('button', {
     className: 'nbq-toggle',
     type: 'button',
-    title: 'เปิด/ปิดผู้ช่วย AI NextBrain Quant (BYOK)',
+    title: 'เปิด/ปิด NextBrain Quant V1.0 (Deterministic SMC + Trade Plan Calculator)',
   }, dot, document.createTextNode('✨ Quant'));
 
   // ---- Sidebar shell
   const badge = el('div', { className: 'nbq-badge' });
   const cfgBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'ตั้งค่า API Key (BYOK)', textContent: '⚙' });
-  const clearBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'ล้างบทสนทนา', textContent: '🗑' });
+  const clearBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'ล้างข้อความ', textContent: '🗑' });
   const closeBtn = el('button', { className: 'nbq-icon', type: 'button', title: 'พับแผง Quant', textContent: '×' });
-
   const header = el('div', { className: 'nbq-head' },
     el('div', { className: 'nbq-title' }, el('b', { textContent: '✨ NextBrain Quant' }), badge),
     el('div', { className: 'nbq-hbtns' }, cfgBtn, clearBtn, closeBtn),
   );
+
+  // ---- Analysis mode toggle (SMC default / ICT Pro), persisted in localStorage
+  const modeSmcBtn = el('button', { className: 'nbq-mode-btn', type: 'button', textContent: ANALYSIS_MODES.smc.label });
+  const modeIctBtn = el('button', { className: 'nbq-mode-btn', type: 'button', textContent: ANALYSIS_MODES.ict.label });
+  const modeInfo = el('div', { className: 'nbq-mode-info' });
+  const modeBar = el('div', { className: 'nbq-modebar' },
+    el('div', { className: 'nbq-mode-row' },
+      el('span', { className: 'nbq-mode-label', textContent: 'โหมดวิเคราะห์' }),
+      el('div', { className: 'nbq-mode-switch' }, modeSmcBtn, modeIctBtn),
+    ),
+    modeInfo,
+  );
+
+  // ---- V1.0 actions: Step 1 deterministic analysis, Step 2 calculator, optional AI explain
+  const stepAnalysisBtn = el('button', {
+    className: 'nbq-step-btn primary',
+    type: 'button',
+    title: 'Step 1 Structure Analysis — คำนวณด้วย SMC Engine (ฟรี ไม่ใช้ AI/Credit) แล้ววาดโซนบนกราฟ',
+  });
+  const calcBtn = el('button', {
+    className: 'nbq-step-btn plan',
+    type: 'button',
+    textContent: 'เครื่องคำนวณแผน',
+    title: 'Step 2: เครื่องคำนวณแผนของคุณ — กรอก/ลาก Entry, SL, TP, Risk (%) เอง ระบบคิด R:R และขนาดไม้ให้',
+  });
+  const explainBtn = el('button', {
+    className: 'nbq-step-btn explain wide',
+    type: 'button',
+    textContent: 'ให้ AI อธิบาย (1 เครดิต)',
+    disabled: true,
+  });
+  const stepActions = el('div', { className: 'nbq-step-actions' }, stepAnalysisBtn, calcBtn, explainBtn);
+
+  const renderModeUI = () => {
+    const m = ANALYSIS_MODES[analysisMode] ?? ANALYSIS_MODES.smc;
+    modeSmcBtn.classList.toggle('active', analysisMode === 'smc');
+    modeIctBtn.classList.toggle('active', analysisMode === 'ict');
+    modeSmcBtn.title = ANALYSIS_MODES.smc.title;
+    modeIctBtn.title = ANALYSIS_MODES.ict.title;
+    modeInfo.textContent = m.description;
+    modeInfo.title = m.glossary.map(([en, th]) => `${en} — ${th}`).join('\n');
+    stepAnalysisBtn.textContent = `วิเคราะห์ ${analysisMode === 'ict' ? 'ICT' : 'SMC'} ใหม่`;
+  };
+  const updateExplainState = () => {
+    explainBtn.disabled = running || !lastStructure;
+    if (!lastStructure) {
+      explainBtn.title = 'กด "วิเคราะห์ SMC ใหม่" หรือ "วิเคราะห์ ICT ใหม่" ก่อน';
+    } else if (hasKey()) {
+      explainBtn.title = `ใช้ API Key ${PROVIDERS[config.provider]?.label ?? 'BYOK'} ของคุณเอง (ไม่หักเครดิตฟรี)`;
+    } else {
+      explainBtn.title = 'ส่งเฉพาะ JSON จาก SMC Engine ให้ AI สรุปเป็นภาษาไทย (1 เครดิต · ถ้า cache hit ไม่หักเครดิต)';
+    }
+  };
+  const selectMode = (mode) => {
+    analysisMode = setAnalysisMode(mode);
+    renderModeUI();
+    updateExplainState();
+  };
+  modeSmcBtn.onclick = () => selectMode('smc');
+  modeIctBtn.onclick = () => selectMode('ict');
 
   // ---- BYOK Settings drawer
   const provSel = el('select', {}, ...Object.entries(PROVIDERS).map(([id, p]) => el('option', { value: id, textContent: p.label })));
@@ -261,7 +246,6 @@ export function mountQuantPanel(ws) {
   const cfgHint = el('div', { className: 'nbq-note' });
   const cfgWarn = el('div', { className: 'nbq-warn' });
   const cfgMsg = el('span', { className: 'nbq-cfg-msg' });
-
   const cfgBox = el('div', { className: 'nbq-cfg' },
     el('label', {}, 'ผู้ให้บริการ LLM (BYOK)', provSel),
     el('label', {}, 'โมเดล', modelIn, modelList),
@@ -269,10 +253,89 @@ export function mountQuantPanel(ws) {
     cfgHint,
     cfgWarn,
     el('div', { className: 'nbq-cfg-actions' }, saveBtn, delKeyBtn, cfgMsg),
-    el('div', { className: 'nbq-note', textContent: 'Key แต่ละค่ายเก็บแยกกันใน localStorage ของเบราว์เซอร์นี้เท่านั้น ไม่ส่งผ่านเซิร์ฟเวอร์เรา' }),
+    el('div', { className: 'nbq-note', textContent: 'API Key ถูกเก็บไว้ในเบราว์เซอร์ของคุณเท่านั้น (localStorage) ไม่มีการส่งไปเก็บที่เซิร์ฟเวอร์' }),
+    createUserIdRow({ label: 'รหัสผู้ใช้ (user_id) สำหรับติดต่อ support:' }),
   );
 
-  const syncDot = () => { dot.classList.toggle('ready', hasKey()); };
+  // ---- Credit balance + top-up button (99 THB / 60 credits / 12 months)
+  let creditBalance = 0;
+  let topUpModal = null;
+  const creditBalanceEl = el('b', { textContent: '0' });
+  const topUpBtn = el('button', {
+    className: 'nbq-topup-btn',
+    type: 'button',
+    textContent: 'เติม 60 เครดิต (99 บาท)',
+    title: 'เติม 60 เครดิต ผ่าน PromptPay — 99 บาท อายุการใช้งาน 12 เดือน',
+  });
+  const creditBar = el('div', { className: 'nbq-credit' },
+    el('span', {}, document.createTextNode('เครดิตคงเหลือ: '), creditBalanceEl),
+    topUpBtn,
+  );
+  const syncCreditUI = () => { creditBalanceEl.textContent = String(creditBalance); };
+  const applyCreditBalance = (value) => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      creditBalance = Math.max(0, value);
+      syncCreditUI();
+    }
+  };
+  async function refreshCreditBalance() {
+    const res = await fetchCreditBalance();
+    if (res) applyCreditBalance(res.balance);
+  }
+  topUpBtn.onclick = () => {
+    if (topUpModal) { try { topUpModal.close(); } catch { /* ignore */ } }
+    topUpModal = openPromptPayModal({
+      currentBalance: creditBalance,
+      onBalanceChange: (balance) => applyCreditBalance(balance),
+      onPaid: (balance) => {
+        applyCreditBalance(balance);
+        addMessage('assistant', `เติมเครดิตสำเร็จ +60 เครดิต — เครดิตคงเหลือ ${balance} เครดิต (อายุการใช้งาน 12 เดือน)`, 'Billing · PromptPay');
+      },
+    });
+  };
+
+  // ---- Free quota UI
+  const quotaText = el('span', { className: 'nbq-quota-text' });
+  const quotaBar = el('div', { className: 'nbq-quota' }, quotaText);
+  const quotaExhausted = el('div', { className: 'nbq-quota-exhausted', textContent: QUOTA_EXHAUSTED_MESSAGE });
+  const footer = el('div', { className: 'nbq-foot' },
+    creditBar,
+    quotaBar,
+    quotaExhausted,
+    el('div', { className: 'nbq-foot-note', textContent: 'โซนจาก SMC Engine ฟรี 100% · AI อธิบายเป็นทางเลือก 1 เครดิต/ครั้ง (cache hit ไม่หัก) · BYOK ไม่จำกัด' }),
+  );
+
+  const syncDot = () => { dot.classList.toggle('ready', hasKey() || quota.remaining > 0); };
+  const syncQuotaUI = () => {
+    const byok = hasKey();
+    quotaBar.style.display = byok ? 'none' : 'flex';
+    quotaExhausted.style.display = !byok && quota.remaining <= 0 ? 'block' : 'none';
+    quotaText.textContent = `โควตาฟรีวันนี้: ${quota.remaining}/${quota.limit}`;
+    quotaBar.title = byok
+      ? 'ใช้ API Key ของคุณเอง (BYOK) — ไม่จำกัดเครดิต'
+      : 'AI อธิบายโครงสร้าง 1 เครดิต/ครั้ง (cache hit ไม่หัก) — ใส่ API Key ของคุณเองเพื่อใช้แบบไม่จำกัด';
+    syncDot();
+    updateExplainState();
+  };
+  const applyQuota = ({ quotaRemaining, quotaLimit, resetAt } = {}) => {
+    if (typeof quotaRemaining === 'number' && Number.isFinite(quotaRemaining)) {
+      quota.remaining = Math.max(0, quotaRemaining);
+    }
+    if (typeof quotaLimit === 'number' && Number.isFinite(quotaLimit)) quota.limit = quotaLimit;
+    if (resetAt !== undefined) quota.resetAt = resetAt;
+    syncQuotaUI();
+  };
+  async function refreshQuota() {
+    if (hasKey()) { syncQuotaUI(); return; }
+    const res = await fetchFreeQuota();
+    if (res) {
+      quota.remaining = res.quotaRemaining;
+      quota.limit = res.quotaLimit;
+      quota.resetAt = res.resetAt;
+    }
+    syncQuotaUI();
+  }
+
   const syncCfgFields = () => {
     const id = provSel.value;
     const p = PROVIDERS[id];
@@ -289,7 +352,7 @@ export function mountQuantPanel(ws) {
       cfgWarn.classList.remove('show');
     }
     cfgMsg.textContent = '';
-    syncDot();
+    syncQuotaUI();
   };
   provSel.value = config.provider;
   syncCfgFields();
@@ -298,6 +361,7 @@ export function mountQuantPanel(ws) {
     config.provider = provSel.value;
     saveQuantConfig(config);
     syncCfgFields();
+    void refreshQuota();
   };
   eyeBtn.onclick = () => {
     const show = keyIn.type === 'password';
@@ -311,7 +375,8 @@ export function mountQuantPanel(ws) {
     config.keys[p] = keyIn.value.trim();
     saveQuantConfig(config);
     modelIn.value = config.models[p];
-    syncDot();
+    syncQuotaUI();
+    if (!hasKey()) void refreshQuota();
     cfgMsg.textContent = config.keys[p] ? 'บันทึกแล้ว' : 'ล้าง Key แล้ว';
   };
   delKeyBtn.onclick = () => {
@@ -319,103 +384,328 @@ export function mountQuantPanel(ws) {
     delete config.keys[p];
     keyIn.value = '';
     saveQuantConfig(config);
-    syncDot();
+    syncQuotaUI();
+    void refreshQuota();
     cfgMsg.textContent = 'ลบ Key แล้ว';
   };
 
-  // ---- Chat messages + empty state
+  // ---- Messages (clean: no OHLC table, no raw step/debug log)
   const msgs = el('div', { className: 'nbq-msgs' });
-  const renderEmpty = () => {
-    const pLabel = PROVIDERS[config.provider]?.label ?? 'LLM';
+  const scrollBottom = () => { msgs.scrollTop = msgs.scrollHeight; };
+  const renderWelcome = () => {
     const box = el('div', { className: 'nbq-empty' });
     box.append(
-      el('b', { textContent: 'ผู้ช่วยวิเคราะห์กราฟในเบราว์เซอร์ (0฿)' }),
-      document.createTextNode('\n• ดึง OHLCV จริงก่อนวาดโซนทุกครั้ง\n• ตรวจเช็กป้ายชื่อ/ราคาอัตโนมัติ (Self-Check)\n• เสนอการ์ดให้คุณกด Start watching เอง'),
+      el('b', { textContent: 'NextBrain Quant V1.0 — Deterministic SMC' }),
+      document.createTextNode(
+        '\n• โซนจาก SMC Engine คำนวณด้วยโค้ดล้วน (ฟรี ไม่ใช้เครดิต)\n' +
+        '• Step 1: กดวิเคราะห์เพื่อวาดโครงสร้าง/โซนบนกราฟ\n' +
+        '• AI อธิบายภาษาไทยเป็นทางเลือก (1 เครดิต/ครั้ง) — ไม่มี Signal Bot\n' +
+        '• Step 2: เครื่องคำนวณแผนของคุณ กรอก/ลาก Entry, SL, TP, Risk เอง',
+      ),
     );
     if (!hasKey()) {
-      box.append(el('div', { style: 'margin-top:6px;color:#fbbf24', textContent: `ยังไม่มี API Key ของ ${pLabel} — กดปุ่ม ⚙ ด้านบนเพื่อตั้งค่า` }));
+      box.append(el('div', {
+        style: 'margin-top:6px;color:#fbbf24',
+        textContent: `${PROVIDERS[config.provider]?.label ?? 'AI'} ยังไม่มี API Key — ใช้ SMC Engine ฟรี และ AI อธิบายได้ 15 เครดิต/วัน หรือกด ⚙ เพื่อใส่คีย์ของคุณเอง`,
+      }));
     }
     msgs.replaceChildren(box);
   };
-  renderEmpty();
+  renderWelcome();
 
-  // ---- Quick prompts (dynamic after each reply; defaults before chat starts)
-  const chips = el('div', { className: 'nbq-chips' });
-  let lastSuggestions = null;
-
-  const hasAiDrawings = () => {
-    try { return listAiDrawings().length > 0; } catch { return false; }
-  };
-
-  function renderChips(dynamicList = null, drawingCount = null) {
-    lastSuggestions = Array.isArray(dynamicList) && dynamicList.length ? dynamicList : null;
-    const base = lastSuggestions ? [...lastSuggestions] : [...QUICK_PROMPTS];
-    const hasZones = drawingCount != null ? drawingCount > 0 : hasAiDrawings();
-    if (lastSuggestions && hasZones && !base.some((q) => q.includes('ล้างโซน'))) {
-      base.push(CLEAR_CHIP);
-    }
-    chips.replaceChildren(
-      ...base.map((q) => el('button', {
-        className: 'nbq-chip',
-        type: 'button',
-        textContent: q,
-        onclick: () => { input.value = q; autoResize(); sendMessage(); },
-      })),
-    );
+  function addMessage(kind, text, meta = '') {
+    if (msgs.querySelector('.nbq-empty')) msgs.replaceChildren();
+    const wrap = el('div', { className: `nbq-msg ${kind}` });
+    if (meta) wrap.append(el('div', { className: 'nbq-meta', textContent: meta }));
+    const bubble = el('div', { className: 'nbq-bubble' });
+    appendRichText(bubble, text || '');
+    wrap.append(bubble);
+    msgs.append(wrap);
+    scrollBottom();
+    return wrap;
   }
-  renderChips();
 
-  // ---- Composer
-  const input = el('textarea', { className: 'nbq-input', rows: 1, placeholder: 'สั่งวิเคราะห์กราฟ เช่น ตีโซนรับ 15m...' });
-  const sendBtn = el('button', { className: 'nbq-send', type: 'button', textContent: 'ส่ง' });
-  const footer = el('div', { className: 'nbq-foot' }, el('div', { className: 'nbq-compose' }, input, sendBtn));
+  function createProgress(label) {
+    const text = el('span', { textContent: label });
+    const row = el('div', { className: 'nbq-progress' }, el('span', { className: 'nbq-spin' }), text);
+    if (msgs.querySelector('.nbq-empty')) msgs.replaceChildren();
+    msgs.append(row);
+    scrollBottom();
+    return {
+      update(next) { text.textContent = next; scrollBottom(); },
+      remove() { row.remove(); },
+    };
+  }
 
-  // ---- ICT/SMC preset shortcuts (one-click prompts, always available above quick replies)
-  const presets = el('div', { className: 'nbq-presets' });
-  const renderPresets = () => {
-    presets.replaceChildren(
-      el('span', { className: 'nbq-presets-label', textContent: 'ICT/SMC' }),
-      ...ICT_PRESETS.map((p) => el('button', {
-        className: 'nbq-preset',
-        type: 'button',
-        textContent: p.label,
-        title: p.prompt,
-        onclick: () => { input.value = p.prompt; autoResize(); sendMessage(); },
-      })),
-    );
-  };
-  renderPresets();
-
-  const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' }, header, cfgBox, msgs, presets, chips, footer);
-
-  const autoResize = () => {
-    input.style.height = 'auto';
-    input.style.height = `${Math.min(110, input.scrollHeight)}px`;
-  };
-  input.addEventListener('input', autoResize);
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      sendMessage();
-    }
+  // ---- Step 2: Trade Plan Calculator (user's own Entry / SL / TP / Risk)
+  const calculator = createTradePlanCalculator({
+    onChange: (plan) => scheduleCalcDraw(plan),
+    onRedraw: (plan) => drawCalcPosition(plan, { force: true }),
+    onClear: () => removeCalcDrawing(),
+    onPickPrice: (field) => startPricePick(field),
+    getLastPrice: getLastPrice,
   });
 
+  async function getLastPrice() {
+    const info = getChartInfo();
+    if (lastStructure
+      && lastStructure.symbol === info.symbol
+      && String(lastStructure.timeframe) === String(info.timeframe)
+      && Number.isFinite(lastStructure.structure?.last_close)) {
+      return lastStructure.structure.last_close;
+    }
+    const candles = await getCandles({ limit: 1 });
+    const last = candles.at(-1);
+    if (!last || !Number.isFinite(last.close)) throw new Error('ไม่พบราคาล่าสุด');
+    return last.close;
+  }
+
+  function scheduleCalcDraw(plan) {
+    clearTimeout(calcTimer);
+    if (!plan?.valid || !calculator.isOpen()) return;
+    calcTimer = setTimeout(() => drawCalcPosition(plan), 250);
+  }
+
+  function drawCalcPosition(plan, { force = false } = {}) {
+    if (!plan?.valid) return null;
+    if (!force && !calculator.isOpen()) return null;
+    let chart;
+    try { chart = ws.active.chart; } catch { return null; }
+    if (!chart) return null;
+    try {
+      if (calcDrawingId) {
+        if (calcChart === chart) {
+          try { clearAiDrawings([calcDrawingId]); } catch { /* ignore */ }
+        } else if (calcChart?.drawings?.removeMany) {
+          try { calcChart.drawings.removeMany([calcDrawingId]); } catch { /* ignore */ }
+        }
+      }
+      const info = getChartInfo();
+      const lastTs = lastStructure
+        && lastStructure.symbol === info.symbol
+        && String(lastStructure.timeframe) === String(info.timeframe)
+        ? Number(lastStructure.structure?.last_candle_timestamp)
+        : NaN;
+      const d = addPosition({
+        entry: plan.entry,
+        stop: plan.stop,
+        target: plan.target,
+        riskPercent: plan.riskPercent,
+        accountBalance: plan.balance,
+        entryTime: Number.isFinite(lastTs) ? lastTs : undefined,
+        showOn: [String(info.timeframe)],
+      });
+      calcDrawingId = d.id;
+      calcChart = chart;
+      return d;
+    } catch (err) {
+      console.warn('[tradePlan] draw failed', err?.message || err);
+      return null;
+    }
+  }
+
+  function removeCalcDrawing() {
+    clearTimeout(calcTimer);
+    if (calcDrawingId) {
+      try {
+        if (calcChart === ws.active.chart) clearAiDrawings([calcDrawingId]);
+        else calcChart?.drawings?.removeMany?.([calcDrawingId]);
+      } catch { /* ignore */ }
+    }
+    calcDrawingId = null;
+    calcChart = null;
+  }
+
+  function stopPricePick() {
+    if (pickUnsub) { try { pickUnsub(); } catch { /* ignore */ } }
+    pickUnsub = null;
+    activePick = null;
+    calculator.setPicking(null);
+  }
+
+  function startPricePick(field) {
+    const wasActive = activePick === field;
+    stopPricePick();
+    if (wasActive) return;
+    activePick = field;
+    calculator.setPicking(field);
+    try {
+      const chart = ws.active.chart;
+      if (typeof chart.onClick !== 'function') throw new Error('unsupported');
+      pickUnsub = chart.onClick((e) => {
+        if (!activePick) return;
+        const price = e?.price;
+        if (typeof price !== 'number' || !Number.isFinite(price)) return;
+        const targetField = activePick;
+        stopPricePick();
+        calculator.setField(targetField, price);
+      });
+      addMessage('assistant', `คลิกบนกราฟเพื่อเลือกราคา ${field.toUpperCase()} (คลิกปุ่ม "ชี้" อีกครั้งเพื่อยกเลิก)`, 'Price picker');
+    } catch {
+      stopPricePick();
+      addMessage('error', 'กราฟนี้ไม่รองรับการเลือกราคาด้วยคลิก — กรุณาพิมพ์ตัวเลขหรือลากกล่องบนกราฟแทน');
+    }
+  }
+
+  // Sync when the user drags the native Position Box on the chart.
+  const wiredCalcCharts = new WeakSet();
+  function wireCalcChart(chart) {
+    if (!chart || wiredCalcCharts.has(chart)) return;
+    wiredCalcCharts.add(chart);
+    try {
+      chart.on('drawing:edited', ({ id }) => {
+        if (!calcDrawingId || id !== calcDrawingId) return;
+        try {
+          const d = chart.drawings.all().find((x) => x.id === id);
+          const prices = (d?.anchors ?? []).map((a) => a.price).filter((p) => typeof p === 'number' && Number.isFinite(p));
+          if (prices.length >= 3) {
+            calculator.setLevels({ entry: prices[0], stop: prices[1], target: prices[2] }, { notify: false });
+          }
+        } catch { /* ignore */ }
+      });
+    } catch { /* chart event unsupported */ }
+  }
+  try {
+    ws.cells().forEach((c) => wireCalcChart(c.chart));
+    ws.on('cell:created', ({ id }) => wireCalcChart(ws.cell(id).chart));
+  } catch { /* workspace not ready */ }
+
+  // ---- Running actions
+  const setBusy = (busy) => {
+    running = busy;
+    stepAnalysisBtn.disabled = busy;
+    calcBtn.disabled = false;
+    updateExplainState();
+  };
+
+  async function runStepOne() {
+    if (running) return;
+    setBusy(true);
+    abortCtrl = new AbortController();
+    const chartInfo = getChartInfo();
+    const modeLabel = analysisMode === 'ict' ? 'ICT (Pro)' : 'SMC';
+    const progress = createProgress(`SMC Engine กำลังวิเคราะห์โครงสร้าง ${modeLabel}...`);
+    try {
+      const res = await runStructureAnalysis({
+        chartInfo,
+        mode: analysisMode,
+        lookback: 2,
+        previousDrawingIds: structureDrawingIds,
+        onStage: (_stage, label) => progress.update(label),
+        signal: abortCtrl.signal,
+      });
+      structureDrawingIds.length = 0;
+      structureDrawingIds.push(...res.drawingIds);
+      lastStructure = {
+        ...res,
+        drawingIds: [...res.drawingIds],
+      };
+      progress.remove();
+      addMessage(
+        'assistant',
+        buildStructureSummary(lastStructure),
+        `Step 1 · Structure Analysis · SMC Engine (ฟรี · ไม่ใช้ AI)`,
+      );
+      updateExplainState();
+    } catch (err) {
+      progress.remove();
+      if (err?.name === 'AbortError') addMessage('error', 'ยกเลิกการวิเคราะห์แล้ว');
+      else addMessage('error', err?.message || String(err), 'Step 1 ไม่สำเร็จ');
+    } finally {
+      abortCtrl = null;
+      setBusy(false);
+    }
+  }
+
+  async function runExplain() {
+    if (running || !lastStructure) return;
+    const info = lastStructure;
+    const byok = hasKey();
+    setBusy(true);
+    abortCtrl = new AbortController();
+    const progress = createProgress(
+      byok ? `กำลังให้ AI (${PROVIDERS[config.provider]?.label ?? 'BYOK'}) อธิบายโครงสร้าง...` : 'กำลังส่ง JSON จาก SMC Engine ให้ AI อธิบาย (1 เครดิต)...',
+    );
+    try {
+      let res;
+      if (byok) {
+        res = await explainStructureWithProvider({
+          structureInfo: info,
+          config,
+          mode: info.mode,
+          signal: abortCtrl.signal,
+        });
+      } else {
+        res = await runStructureExplanation({
+          structureInfo: info,
+          onQuota: applyQuota,
+          signal: abortCtrl.signal,
+        });
+      }
+      progress.remove();
+      if (!byok) {
+        if (typeof res.creditBalance === 'number') applyCreditBalance(res.creditBalance);
+        else void refreshCreditBalance();
+      }
+      const prefix = res.cached ? '⚡ ผลจาก Cache (ไม่หักเครดิต)\n' : '';
+      const charged = byok
+        ? `BYOK ${PROVIDERS[config.provider]?.label ?? ''} (ไม่หักเครดิต)`
+        : res.chargedSource === 'credit' ? 'ใช้ 1 เครดิตจากกระเป๋า' : 'ใช้โควตาฟรีรายวัน 1 ครั้ง';
+      const meta = `AI อธิบาย · ${charged}${res.cached ? ' · Cache hit' : ''}`;
+      addMessage('assistant', prefix + res.text, meta);
+    } catch (err) {
+      progress.remove();
+      if (err?.name === 'AbortError') {
+        addMessage('error', 'ยกเลิกแล้ว');
+      } else {
+        if (err?.quotaRemaining != null || err?.quotaLimit != null || err?.code === 'quota_exhausted') {
+          applyQuota({
+            quotaRemaining: err.quotaRemaining ?? 0,
+            quotaLimit: err.quotaLimit ?? quota.limit,
+          });
+        }
+        void refreshCreditBalance();
+        const message = err?.code === 'quota_exhausted' ? QUOTA_EXHAUSTED_MESSAGE : (err?.message || String(err));
+        addMessage('error', message, 'AI อธิบายไม่สำเร็จ');
+      }
+    } finally {
+      abortCtrl = null;
+      setBusy(false);
+    }
+  }
+
+  stepAnalysisBtn.onclick = () => runStepOne();
+  explainBtn.onclick = () => runExplain();
+  calcBtn.onclick = () => {
+    const next = !calculator.isOpen();
+    calculator.open(next);
+    calcBtn.classList.toggle('active', next);
+    if (!next) stopPricePick();
+    if (next) {
+      calculator.element.scrollIntoView?.({ block: 'nearest' });
+      const plan = calculator.compute();
+      if (plan.valid) drawCalcPosition(plan, { force: true });
+    }
+  };
+
+  const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' },
+    header, modeBar, stepActions, calculator.element, cfgBox, msgs, footer,
+  );
+
+  // ---- Open/close and header actions
   const updateBadge = () => {
     const info = getChartInfo();
     const { provider, ticker } = parseSymbol(info.symbol, 'binance');
     badge.textContent = `${ticker} · ${fmtTf(info.timeframe)} · ${provider}`;
   };
-
   const setOpen = (open) => {
     isOpen = Boolean(open);
     sidebar.classList.toggle('open', isOpen);
     toggleBtn.classList.toggle('active', isOpen);
     document.body.classList.toggle('nbq-open', isOpen);
-    if (isOpen) { updateBadge(); input.focus(); }
-    // Give CSS transition / layout a tick so Vela charts resize cleanly
+    if (isOpen) { updateBadge(); if (!hasKey()) void refreshQuota(); void refreshCreditBalance(); }
     setTimeout(() => window.dispatchEvent(new Event('resize')), 40);
   };
-
   toggleBtn.onclick = () => setOpen(!isOpen);
   closeBtn.onclick = () => setOpen(false);
   cfgBtn.onclick = () => {
@@ -425,196 +715,31 @@ export function mountQuantPanel(ws) {
   };
   clearBtn.onclick = () => {
     if (running) abortCtrl?.abort();
-    history.length = 0;
-    renderChips(null);
-    renderEmpty();
+    stopPricePick();
+    renderWelcome();
   };
 
-  const scrollBottom = () => { msgs.scrollTop = msgs.scrollHeight; };
-
-  function addUserBubble(text) {
-    if (msgs.querySelector('.nbq-empty')) msgs.replaceChildren();
-    const bubble = el('div', { className: 'nbq-bubble', textContent: text });
-    const wrap = el('div', { className: 'nbq-msg user' }, bubble);
-    msgs.append(wrap);
-    scrollBottom();
-  }
-
-  const WAIT_SUB_MSGS = [
-    'โมเดลกำลังประมวลผลข้อมูลเพิ่มเติม...',
-    'ยังรอการตอบกลับจากผู้ให้บริการอยู่...',
-    'กำลังวิเคราะห์โครงสร้างราคาอย่างละเอียด...',
-    'ระบบยังทำงานปกติ โปรดรอสักครู่...',
-  ];
-
-  function createAssistantTurn() {
-    const stepsBox = el('div', { className: 'nbq-steps' });
-    const liveRow = el('div', { className: 'nbq-live' });
-    const liveSpin = el('span', { className: 'nbq-st run' });
-    const liveMain = el('span', { textContent: 'กำลังวางแผนการวิเคราะห์...' });
-    const liveSub = el('span', { className: 'nbq-live-sub' });
-    liveRow.append(liveSpin, el('div', { className: 'nbq-live-txt' }, liveMain, liveSub));
-
-    const sumLine = el('div', { className: 'nbq-step-sum' });
-    const sumLeft = el('span', { textContent: 'กำลังทำงาน 0วิ...' });
-    const sumRight = el('span', { textContent: PROVIDERS[config.provider]?.label ?? '' });
-    sumLine.append(sumLeft, sumRight);
-    stepsBox.append(liveRow, sumLine);
-
-    const wrap = el('div', { className: 'nbq-msg assistant' }, stepsBox);
-    msgs.append(wrap);
-    scrollBottom();
-
-    const stepNodes = new Map();
-    const startedAt = performance.now();
-    let phaseStartedAt = startedAt;
-    let currentPhaseLabel = 'กำลังวางแผนการวิเคราะห์...';
-
-    const setLivePhase = (label) => {
-      if (label === currentPhaseLabel) return;
-      currentPhaseLabel = label;
-      phaseStartedAt = performance.now();
-      liveMain.textContent = label;
-      liveSub.textContent = '';
-      liveRow.style.display = 'flex';
-      scrollBottom();
-    };
-
-    const timer = setInterval(() => {
-      const now = performance.now();
-      sumLeft.textContent = `กำลังทำงาน ${fmtElapsed(now - startedAt)}...`;
-      const phaseElapsed = now - phaseStartedAt;
-      if (phaseElapsed >= 8_000) {
-        const idx = Math.floor((phaseElapsed - 8_000) / 4_000) % WAIT_SUB_MSGS.length;
-        liveSub.textContent = `${WAIT_SUB_MSGS[idx]} (${fmtElapsed(phaseElapsed)} ในขั้นนี้)`;
-      }
-    }, 500);
-
-    return {
-      updatePhase(phase) {
-        if (phase?.label) setLivePhase(phase.label);
-      },
-      updateStep(step) {
-        let entry = stepNodes.get(step.id);
-        if (!entry) {
-          const icon = el('span', { className: 'nbq-st run' });
-          const text = el('span');
-          const row = el('div', { className: 'nbq-step' }, el('div', { className: 'nbq-step-line' }, icon, text));
-          stepsBox.insertBefore(row, liveRow);
-          entry = { row, icon, text, table: null };
-          stepNodes.set(step.id, entry);
-        }
-        entry.text.textContent = step.label;
-        entry.icon.className = `nbq-st ${step.status === 'done' ? 'done' : step.status === 'error' ? 'err' : 'run'}`;
-        entry.icon.textContent = step.status === 'done' ? '✓' : step.status === 'error' ? '!' : '';
-
-        if (step.status === 'running') {
-          setLivePhase(step.label);
-        } else if (step.status === 'done' || step.status === 'error') {
-          setLivePhase('กำลังเตรียมขั้นตอนถัดไป...');
-        }
-
-        if (step.tool === 'getCandles' && step.status === 'done' && Array.isArray(step.meta?.candles) && step.meta.candles.length && !entry.table) {
-          entry.table = buildOhlcTable(step.meta.candles);
-          entry.row.append(entry.table);
-        }
-        scrollBottom();
-      },
-      finish({ text, elapsedMs, zonesAdded, watchesProposed }) {
-        clearInterval(timer);
-        liveRow.remove();
-        const parts = [`ใช้เวลาทำงาน ${fmtElapsed(elapsedMs)}`];
-        if (zonesAdded > 0) parts.push(`วาดโซน/แผนเทรดแล้ว ${zonesAdded} รายการ`);
-        if (watchesProposed > 0) parts.push(`เสนอเฝ้าดู ${watchesProposed} รายการ`);
-        sumLeft.textContent = parts.join(' · ');
-        if (stepNodes.size === 0) stepsBox.remove();
-        const bubble = el('div', { className: 'nbq-bubble' });
-        appendRichText(bubble, text || 'ดำเนินการเสร็จแล้ว');
-        wrap.append(bubble);
-        scrollBottom();
-      },
-      fail(message, aborted = false) {
-        clearInterval(timer);
-        liveRow.remove();
-        sumLeft.textContent = aborted ? 'ยกเลิกการทำงานแล้ว' : `หยุดทำงาน (${fmtElapsed(performance.now() - startedAt)})`;
-        wrap.className = 'nbq-msg error';
-        const bubble = el('div', { className: 'nbq-bubble', textContent: message });
-        wrap.append(bubble);
-        scrollBottom();
-      },
-    };
-  }
-
-  async function sendMessage() {
-    if (running) {
-      abortCtrl?.abort();
-      return;
-    }
-    const text = input.value.trim();
-    if (!text) return;
-
-    if (!hasKey()) {
-      cfgBox.classList.add('open');
-      cfgBtn.classList.add('active');
-      cfgMsg.textContent = '';
-      keyIn.focus();
-      return;
-    }
-
-    input.value = '';
-    autoResize();
-    updateBadge();
-    addUserBubble(text);
-
-    running = true;
-    sendBtn.textContent = 'หยุด';
-    sendBtn.classList.add('stop');
-    abortCtrl = new AbortController();
-
-    const ui = createAssistantTurn();
-    const chartInfo = getChartInfo();
-    const priorHistory = [...history];
-    history.push({ role: 'user', text });
-
-    try {
-      const res = await runQuantAgent({
-        userMessage: text,
-        history: priorHistory,
-        chartInfo,
-        config,
-        onStep: (s) => ui.updateStep(s),
-        onPhase: (p) => ui.updatePhase(p),
-        signal: abortCtrl.signal,
-      });
-      history.push({ role: 'assistant', text: res.text });
-      ui.finish(res);
-      renderChips(res.suggestions, res.aiDrawingCount);
-    } catch (err) {
-      const aborted = err?.name === 'AbortError';
-      if (!aborted) history.pop(); // don't keep failed turn as completed history
-      ui.fail(aborted ? 'ยกเลิกคำขอแล้ว' : (err?.message || String(err)), aborted);
-    } finally {
-      running = false;
-      abortCtrl = null;
-      sendBtn.textContent = 'ส่ง';
-      sendBtn.classList.remove('stop');
-    }
-  }
-
-  sendBtn.onclick = sendMessage;
-
-  // Keep active chart badge fresh when user switches cell / symbol / timeframe
-  const badgeTimer = setInterval(() => { if (isOpen) updateBadge(); }, 1500);
-  updateBadge();
-
+  renderModeUI();
+  syncQuotaUI();
+  syncCreditUI();
   document.body.append(toggleBtn, sidebar);
+  updateBadge();
+  if (!hasKey()) void refreshQuota();
+  void refreshCreditBalance();
+
+  // Keep badge fresh when user switches cell / symbol / timeframe
+  const badgeTimer = setInterval(() => { if (isOpen) updateBadge(); }, 1500);
 
   return {
     open: () => setOpen(true),
     close: () => setOpen(false),
     destroy() {
       clearInterval(badgeTimer);
+      clearTimeout(calcTimer);
+      stopPricePick();
       abortCtrl?.abort();
+      try { topUpModal?.close(); } catch { /* ignore */ }
+      removeCalcDrawing();
       document.body.classList.remove('nbq-open');
       toggleBtn.remove();
       sidebar.remove();

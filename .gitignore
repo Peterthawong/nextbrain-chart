@@ -4,6 +4,12 @@ frontend/dist/
 __pycache__/
 *.pyc
 .env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.local
+frontend/.env.local
+frontend/.env.*.local
 .venv/
 venv/
 .DS_Store

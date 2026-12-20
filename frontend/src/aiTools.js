@@ -87,6 +87,7 @@ export function inferZoneTone(label = '') {
   if (/\bob\b|order.?block|ออเดอร์บล็อก|โซนคำสั่ง/.test(s)) {
     return bull ? ZONE_TONES.obBull : bear ? ZONE_TONES.obBear : ZONE_TONES.ob;
   }
+  if (/\bmss\b|market.?structure/.test(s)) return bull ? ZONE_TONES.support : bear ? ZONE_TONES.resistance : ZONE_TONES.neutral;
   if (/ต้าน|resist|supply|sell|short|\bres\b/.test(s)) return ZONE_TONES.resistance;
   if (/รับ|support|demand|buy|long|\bsup\b/.test(s)) return ZONE_TONES.support;
   if (/เบรก|break|trigger|pivot|เฝ้า|watch|target|\btp\b|จุดตัด/.test(s)) return ZONE_TONES.breakout;

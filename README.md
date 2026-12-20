@@ -57,6 +57,28 @@ New-NetFirewallRule -DisplayName "MT5 bridge 8000" -Direction Inbound -LocalPort
 
 Vite proxy `/api` และ `/ws` ไปที่ backend จึงไม่ติด CORS
 
+ตัวแปร env ฝั่ง frontend (วางไว้ใน `frontend/.env.local`, ดูตัวอย่างใน `frontend/.env.example`):
+
+| ตัวแปร | ความหมาย |
+|---|---|
+| `VITE_BACKEND` | URL ของ backend (ค่าเริ่มต้น `http://localhost:8000`) |
+| `VITE_IC_PARTNERS_URL` | ลิงก์ IC Markets cTrader partner/IB — ค่าเริ่มต้น `""` จะซ่อนปุ่ม/แบนเนอร์ทั้งหมด; เมื่อได้ลิงก์ที่อนุมัติแล้วให้ใส่ URL (`https://...`) ใน `.env.local` หรือ env ของ deploy แล้ว build ใหม่ |
+
+BYOK (AI Quant) เก็บ API Key ของทุกค่าย (Gemini, DeepSeek, Claude (Anthropic), OpenAI, OpenRouter, Groq) ไว้ใน `localStorage` ของเบราว์เซอร์เท่านั้น ไม่มีคีย์ฝั่งเซิร์ฟเวอร์
+
+## cTrader Open API OAuth (Backend Proxy)
+ปุ่ม **Connect cTrader** และสถานะ Connected/Disconnected อยู่ในหน้าเว็บ; เมื่อ cTrader redirect กลับมาพร้อม `?code=...` หน้าเว็บจะส่ง code ไปแลก token ที่ backend proxy (`backend/main.py`) แล้วเก็บ `access_token`/`refresh_token` ใน `localStorage` (URL จะถูกล้าง `?code` อัตโนมัติ)
+
+```powershell
+# จากรากโปรเจกต์ — อ่านค่า CTRADER_CLIENT_SECRET จาก backend/.env เท่านั้น
+uvicorn backend.main:app --reload --port 8000
+```
+
+- `GET /health` → `{"status":"ok","client_id_configured":true}`
+- `POST /api/ctrader/token` body `{"code":"..."}` → แลก token กับ `https://openapi.ctrader.com/apps/token`
+- ต้องมี `frontend/.env` (หรือ `.env.local`) สำหรับ `VITE_CTRADER_CLIENT_ID`, `VITE_CTRADER_REDIRECT_URI`, `VITE_BACKEND_URL` — ห้ามใส่ `CTRADER_CLIENT_SECRET` ฝั่ง frontend เด็ดขาด
+- `backend/.env` ถูก ignore โดย Git; ดูตัวอย่างคีย์ที่ `backend/.env.example` (ใส่ secret เฉพาะใน `.env` เท่านั้น)
+
 ## API
 | | |
 |---|---|

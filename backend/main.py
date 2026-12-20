@@ -1,0 +1,755 @@
+"""cTrader Open API OAuth proxy + V1.0 deterministic SMC / AI explanation backend (FastAPI).
+
+Run from the project root:
+    uvicorn backend.main:app --reload --port 8000
+
+The client secret and LLM API keys are read from backend/.env and are never logged or returned
+to the browser.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import quote
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+try:  # imported as package (e.g. `uvicorn backend.main:app` from repo root)
+    from . import ai_store, billing, smc_engine
+except ImportError:  # imported as top-level module (e.g. `cd backend; uvicorn main:app`)
+    import ai_store
+    import billing
+    import smc_engine
+
+# Load backend/.env regardless of the working directory uvicorn was started from.
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+log = logging.getLogger("nextbrain-backend")
+logging.basicConfig(level=logging.INFO)
+
+CTRADER_TOKEN_URL = "https://openapi.ctrader.com/apps/token"
+TOKEN_TIMEOUT_SECONDS = 20.0
+
+
+def _env(name: str) -> str:
+    return (os.getenv(name) or "").strip()
+
+
+def _frontend_origins() -> list[str]:
+    raw = _env("FRONTEND_ORIGIN") or "http://localhost:5173"
+    return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+
+
+app = FastAPI(title="NextBrain Chart — Backend (cTrader OAuth + SMC Engine + Billing)")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_frontend_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+app.include_router(billing.router)
+
+
+class TokenRequest(BaseModel):
+    code: str = Field(min_length=1)
+
+
+def _redact(value: Any, secrets: list[str]) -> Any:
+    """Recursively remove any occurrence of a secret from a JSON-like value."""
+    if isinstance(value, str):
+        out = value
+        for secret in secrets:
+            if secret:
+                out = out.replace(secret, "***")
+        return out
+    if isinstance(value, dict):
+        return {k: _redact(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v, secrets) for v in value]
+    return value
+
+
+def _safe_detail(payload: Any, secret: str) -> str:
+    """Extract a short, secret-free error description from an upstream response."""
+    secrets = [secret, quote(secret, safe="")] if secret else []
+    safe = _redact(payload, secrets)
+    if isinstance(safe, dict):
+        for key in ("error_description", "description", "error", "errorCode", "detail", "message"):
+            val = safe.get(key)
+            if val:
+                return str(_redact(val, secrets))[:300]
+    if isinstance(safe, str) and safe.strip():
+        return safe.strip()[:300]
+    return "cTrader token exchange failed"
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "client_id_configured": bool(_env("CTRADER_CLIENT_ID")),
+        "free_ai_configured": _free_ai_configured(),
+        "billing_configured": billing.omise_configured(),
+    }
+
+
+@app.post("/api/ctrader/token")
+async def ctrader_token(body: TokenRequest) -> dict[str, Any]:
+    code = body.code.strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing authorization code")
+
+    client_id = _env("CTRADER_CLIENT_ID")
+    client_secret = _env("CTRADER_CLIENT_SECRET")
+    redirect_uri = _env("CTRADER_REDIRECT_URI")
+    if not client_id or not client_secret or not redirect_uri:
+        raise HTTPException(status_code=500, detail="cTrader OAuth is not configured on the server")
+
+    params = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=TOKEN_TIMEOUT_SECONDS) as client:
+            upstream = await client.get(CTRADER_TOKEN_URL, params=params, headers={"Accept": "application/json"})
+    except httpx.HTTPError as exc:
+        # Do not include str(exc): httpx error messages can contain the request URL/params.
+        log.warning("cTrader token exchange network error (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Could not reach cTrader token endpoint") from None
+
+    try:
+        payload: Any = upstream.json()
+    except ValueError:
+        payload = None
+
+    if upstream.status_code >= 400:
+        log.warning("cTrader token endpoint returned HTTP %s", upstream.status_code)
+        detail = _safe_detail(payload, client_secret)
+        raise HTTPException(status_code=502, detail=detail)
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="Invalid response from cTrader token endpoint")
+
+    error_code = payload.get("errorCode") or payload.get("error")
+    access_token = payload.get("accessToken") or payload.get("access_token")
+    if error_code or not access_token:
+        detail = _safe_detail(payload, client_secret)
+        raise HTTPException(status_code=400, detail=detail)
+
+    # Return the token payload with both camelCase (cTrader) and snake_case aliases,
+    # guaranteed free of the client secret.
+    safe: dict[str, Any] = _redact(dict(payload), [client_secret, quote(client_secret, safe="")])
+    if access_token and "access_token" not in safe:
+        safe["access_token"] = access_token
+    refresh_token = payload.get("refreshToken") or payload.get("refresh_token")
+    if refresh_token and "refresh_token" not in safe:
+        safe["refresh_token"] = refresh_token
+    expires_in = payload.get("expiresIn")
+    if expires_in is not None and "expires_in" not in safe:
+        safe["expires_in"] = expires_in
+    token_type = payload.get("tokenType")
+    if token_type is not None and "token_type" not in safe:
+        safe["token_type"] = token_type
+    return safe
+
+
+# ---------------------------------------------------------------------------
+# V1.0 Free AI quota + token usage log + SQLite cache
+# ---------------------------------------------------------------------------
+
+FREE_QUOTA_LIMIT = 15
+FREE_CACHE_TTL_SECONDS = 15 * 60
+FREE_LLM_TIMEOUT_SECONDS = 60.0
+FREE_LLM_MAX_OUTPUT_TOKENS = 500
+# Daily quota resets at 00:00 Thailand time (UTC+7, no DST).
+FREE_QUOTA_TZ = timezone(timedelta(hours=7))
+QUOTA_EXHAUSTED_MESSAGE = (
+    "วันนี้ใช้โควตาฟรีครบ 15 ครั้งแล้ว — ใส่ API Key ของคุณเองเพื่อใช้ต่อแบบไม่จำกัด (0 บาท) "
+    "หรือสมัคร 99 บาท/เดือน เพื่อช่วยค่าเซิร์ฟเวอร์"
+)
+
+_quota_lock = threading.Lock()
+# user_key -> (day_key, used_count)
+_quota_usage: dict[str, tuple[str, int]] = {}
+
+
+class Candle(BaseModel):
+    time: float
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+
+class SmcAnalyzeRequest(BaseModel):
+    symbol: str = Field(default="unknown", max_length=100)
+    timeframe: str = Field(default="15", max_length=24)
+    mode: Literal["smc", "ict"] = "smc"
+    lookback: int = smc_engine.DEFAULT_SWING_LOOKBACK
+    displacement_factor: float = smc_engine.DEFAULT_DISPLACEMENT_FACTOR
+    max_drawings: int = smc_engine.DEFAULT_MAX_DRAWINGS
+    candles: list[Candle] = Field(default_factory=list)
+
+
+class AnalyzeRequest(BaseModel):
+    """Step 1 AI explanation request.
+
+    The LLM only receives the deterministic smc_engine JSON (never raw OHLCV).
+    `structure` may be supplied by the frontend; `candles` is an optional fallback that is
+    converted to smc_engine JSON server-side before calling the LLM.
+    """
+    symbol: str = Field(min_length=1, max_length=100)
+    timeframe: str = Field(min_length=1, max_length=24)
+    mode: Literal["smc", "ict"] = "smc"
+    structure: dict[str, Any] | None = None
+    last_candle_timestamp: int | float | None = None
+    candles: list[Candle] = Field(default_factory=list)
+    client_id: str | None = Field(default=None, max_length=128)
+    prompt: str = Field(default="", max_length=1000)
+
+
+def _quota_day_key(now: float | None = None) -> str:
+    return datetime.fromtimestamp(now if now is not None else time.time(), FREE_QUOTA_TZ).strftime("%Y-%m-%d")
+
+
+def _quota_reset_at() -> str:
+    now = datetime.now(FREE_QUOTA_TZ)
+    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return tomorrow.isoformat()
+
+
+def _quota_snapshot(user_key: str) -> dict[str, Any]:
+    day = _quota_day_key()
+    with _quota_lock:
+        used_day, used = _quota_usage.get(user_key, (day, 0))
+        if used_day != day:
+            used = 0
+            _quota_usage[user_key] = (day, 0)
+        else:
+            _quota_usage[user_key] = (used_day, used)
+    return {
+        "quota_remaining": max(0, FREE_QUOTA_LIMIT - used),
+        "quota_limit": FREE_QUOTA_LIMIT,
+        "quota_reset_at": _quota_reset_at(),
+    }
+
+
+def _quota_reserve(user_key: str) -> bool:
+    """Reserve one AI credit from today's quota. Returns False when exhausted."""
+    day = _quota_day_key()
+    with _quota_lock:
+        used_day, used = _quota_usage.get(user_key, (day, 0))
+        if used_day != day:
+            used = 0
+        if used >= FREE_QUOTA_LIMIT:
+            _quota_usage[user_key] = (day, used)
+            return False
+        _quota_usage[user_key] = (day, used + 1)
+        return True
+
+
+def _quota_refund(user_key: str) -> None:
+    """Give back a reserved slot when the upstream LLM call fails."""
+    day = _quota_day_key()
+    with _quota_lock:
+        used_day, used = _quota_usage.get(user_key, (day, 0))
+        if used_day == day and used > 0:
+            _quota_usage[user_key] = (day, used - 1)
+
+
+def _extract_user_key(request: Request, client_id: str | None) -> str:
+    cid = (client_id or request.headers.get("x-client-id") or "").strip()
+    if cid:
+        return f"client:{cid[:128]}"
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    host = forwarded or (request.client.host if request.client else "unknown")
+    return f"ip:{host}"
+
+
+def _free_provider() -> str:
+    explicit = _env("FREE_AI_PROVIDER").lower()
+    if explicit in {"gemini", "deepseek"}:
+        return explicit
+    if _env("GEMINI_API_KEY"):
+        return "gemini"
+    if _env("DEEPSEEK_API_KEY"):
+        return "deepseek"
+    return "gemini"
+
+
+def _free_ai_configured() -> bool:
+    provider = _free_provider()
+    if provider == "gemini":
+        return bool(_env("GEMINI_API_KEY"))
+    return bool(_env("DEEPSEEK_API_KEY"))
+
+
+def _clean_text(value: Any, limit: int) -> str:
+    return " ".join(str(value or "").split()).strip()[:limit]
+
+
+def _explain_system_prompt(mode: str) -> str:
+    if mode == "ict":
+        glossary = (
+            "ใช้ศัพท์ ICT (Pro): BSL/SSL Liquidity Sweep, MSS (Market Structure Shift), "
+            "FVG/IFVG, PDH/PDL, Opening Range 09:30–09:45 ET"
+        )
+    else:
+        glossary = (
+            "ใช้ศัพท์ SMC เป็นหลักพร้อมคำอธิบายไทยสั้นๆ: BOS (Break of Structure), "
+            "CHoCH (Change of Character), Liquidity Sweep, Order Block (OB), FVG (Fair Value Gap)"
+        )
+    return "\n".join([
+        'คุณคือ "NextBrain Quant" — หน้าที่ของคุณคือสรุปและอธิบายโครงสร้างภาษาไทยเท่านั้น',
+        "ข้อมูลที่ได้รับคือ JSON ผลลัพธ์จาก Deterministic SMC Engine (คำนวณด้วยโค้ดแล้ว) ไม่ใช่ข้อมูลดิบ",
+        glossary,
+        "กฎเหล็ก:",
+        "1. ใช้เฉพาะตัวเลข เวลา และเหตุการณ์ที่ปรากฏใน JSON เท่านั้น ห้ามแต่งราคา เวลา หรือ indicator เอง",
+        "2. ห้ามเสนอจุด Entry / SL / TP / R:R และห้ามวาด Position Box — นี่ไม่ใช่ Signal Bot; ผู้ใช้จะใช้เครื่องคำนวณแผนเอง",
+        "3. ตอบเป็นภาษาไทยล้วน ห้ามมีตัวอักษรจีน ญี่ปุ่น หรือเกาหลี",
+        "4. ตอบกลับเป็น JSON object เดียวเท่านั้น (ห้ามมี markdown fences หรือข้อความอื่นนอก JSON):",
+        '{"analysis":"บริบท: <symbol> <timeframe> | Bias: <bullish/bearish/neutral>\\nโครงสร้าง: <BOS/CHoCH/FVG/OB/Liquidity Sweep ที่พบจริง>\\nเงื่อนไขที่ต้องรอ (Trigger): <รอราคาทดสอบโซน/ระดับใด แล้วคอนเฟิร์มอย่างไร>","suggestions":["คำถามต่อยอดสั้นๆ 1","คำถามต่อยอดสั้นๆ 2","คำถามต่อยอดสั้นๆ 3"]}',
+        "analysis ยาวไม่เกิน 4 บรรทัดสั้นๆ; suggestions 3 ข้อ สั้นไม่เกิน 28 ตัวอักษรต่อข้อ; ถ้าไม่พบโครงสร้างให้บอกตรงๆ ว่าไม่พบและห้ามเดา",
+    ])
+
+
+def _compact_structure_for_llm(structure: dict[str, Any]) -> dict[str, Any]:
+    """Keep only engine output fields the LLM needs — never forward raw OHLCV arrays."""
+    if not isinstance(structure, dict):
+        return {}
+
+    def tail(key: str, limit: int = 8) -> list[Any]:
+        value = structure.get(key)
+        return value[-limit:] if isinstance(value, list) else []
+
+    def pick(item: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+        if not isinstance(item, dict):
+            return {}
+        return {k: item[k] for k in keys if k in item and item[k] is not None}
+
+    return {
+        "engine": structure.get("engine", "nextbrain-smc"),
+        "version": structure.get("version", "1.0"),
+        "symbol": structure.get("symbol"),
+        "timeframe": structure.get("timeframe"),
+        "mode": structure.get("mode"),
+        "candle_count": structure.get("candle_count"),
+        "lookback": structure.get("lookback"),
+        "last_candle_timestamp": structure.get("last_candle_timestamp"),
+        "last_close": structure.get("last_close"),
+        "bias": structure.get("bias"),
+        "summary": structure.get("summary") if isinstance(structure.get("summary"), dict) else {},
+        "recent_swings": [
+            pick(s, ("type", "time", "price", "confirmed_time"))
+            for s in tail("swings", 10)
+        ],
+        "recent_structure_events": [
+            pick(e, ("type", "alias", "direction", "time", "price", "close", "swing_time", "swing_price"))
+            for e in tail("structure", 8)
+        ],
+        "recent_fvgs": [
+            pick(f, ("direction", "time", "top", "bottom", "mid", "mitigated", "mitigation_status",
+                     "mitigation_percent", "mitigation_time", "inverted"))
+            for f in tail("fvgs", 8)
+        ],
+        "recent_order_blocks": [
+            pick(o, ("direction", "time", "top", "bottom", "mid", "mitigated", "mitigation_status",
+                     "mitigation_percent", "displacement_time"))
+            for o in tail("order_blocks", 8)
+        ],
+        "recent_liquidity_sweeps": [
+            pick(s, ("side", "direction", "time", "price", "close", "swing_price", "swing_time"))
+            for s in tail("liquidity_sweeps", 8)
+        ],
+    }
+
+
+def _build_explain_user_content(body: AnalyzeRequest, structure: dict[str, Any]) -> str:
+    compact = _compact_structure_for_llm(structure)
+    compact["symbol"] = body.symbol
+    compact["timeframe"] = body.timeframe
+    compact["mode"] = body.mode
+    return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+
+
+def _usage_int(usage: dict[str, Any], *keys: str) -> int:
+    for key in keys:
+        val = usage.get(key)
+        if isinstance(val, (int, float)) and val == val:
+            return int(val)
+    return 0
+
+
+def _extract_gemini_usage(data: Any) -> dict[str, int]:
+    raw = data.get("usageMetadata") if isinstance(data, dict) else {}
+    raw = raw if isinstance(raw, dict) else {}
+    prompt = _usage_int(raw, "promptTokenCount", "prompt_tokens")
+    candidates = _usage_int(raw, "candidatesTokenCount", "candidates_tokens")
+    thinking = _usage_int(raw, "thoughtsTokenCount", "thinkingTokenCount", "thinking_tokens")
+    total = _usage_int(raw, "totalTokenCount", "total_tokens") or None
+    return {
+        "prompt_tokens": prompt,
+        "candidates_tokens": candidates,
+        "thinking_tokens": thinking,
+        "total_tokens": total,
+    }
+
+
+def _extract_openai_usage(data: Any) -> dict[str, int]:
+    raw = data.get("usage") if isinstance(data, dict) else {}
+    raw = raw if isinstance(raw, dict) else {}
+    prompt = _usage_int(raw, "prompt_tokens", "promptTokenCount")
+    candidates = _usage_int(raw, "completion_tokens", "candidates_tokens")
+    details = raw.get("completion_tokens_details") if isinstance(raw.get("completion_tokens_details"), dict) else {}
+    thinking = _usage_int(details, "reasoning_tokens", "thinking_tokens") or _usage_int(raw, "thinking_tokens", "reasoning_tokens")
+    total = _usage_int(raw, "total_tokens") or None
+    return {
+        "prompt_tokens": prompt,
+        "candidates_tokens": candidates,
+        "thinking_tokens": thinking,
+        "total_tokens": total,
+    }
+
+
+def _log_llm_call(
+    *,
+    provider: str,
+    model: str,
+    ctx: dict[str, Any],
+    usage: dict[str, Any] | None,
+    started: float,
+    ok: bool,
+    error: str | None = None,
+) -> None:
+    usage = usage or {}
+    try:
+        ai_store.log_llm_usage(
+            provider=provider,
+            model=model,
+            symbol=str(ctx.get("symbol", "")),
+            timeframe=str(ctx.get("timeframe", "")),
+            mode=str(ctx.get("mode", "")),
+            last_candle_timestamp=ctx.get("last_candle_timestamp"),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            candidates_tokens=int(usage.get("candidates_tokens") or 0),
+            thinking_tokens=int(usage.get("thinking_tokens") or 0),
+            total_tokens=usage.get("total_tokens"),
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            ok=ok,
+            error=error,
+        )
+    except Exception:  # noqa: BLE001 - logging must never break the API
+        log.exception("Failed to persist LLM usage log")
+
+
+async def _call_free_llm(
+    system_prompt: str,
+    user_content: str,
+    ctx: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Call the configured server-side LLM with max output <=500 tokens and log token usage."""
+    provider = _free_provider()
+    started = time.perf_counter()
+
+    if provider == "gemini":
+        api_key = _env("GEMINI_API_KEY")
+        if not api_key:
+            raise HTTPException(status_code=503, detail="ระบบโควตาฟรี AI ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์")
+        model = _env("FREE_AI_MODEL") or "gemini-3.5-flash-lite"
+        base = (_env("GEMINI_API_BASE") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+        url = f"{base}/models/{quote(model, safe='')}:generateContent"
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_content}]}],
+            "generationConfig": {
+                "temperature": 0.2,
+                "responseMimeType": "application/json",
+                "maxOutputTokens": FREE_LLM_MAX_OUTPUT_TOKENS,
+            },
+        }
+        try:
+            async with httpx.AsyncClient(timeout=FREE_LLM_TIMEOUT_SECONDS) as client:
+                upstream = await client.post(url, headers=headers, json=payload)
+        except httpx.HTTPError as exc:
+            log.warning("Free AI Gemini network error (%s)", type(exc).__name__)
+            _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
+            raise HTTPException(status_code=502, detail="ติดต่อโมเดล AI ฝั่งเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่") from None
+        if upstream.status_code >= 400:
+            log.warning("Free AI Gemini returned HTTP %s", upstream.status_code)
+            _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=f"http_{upstream.status_code}")
+            raise HTTPException(status_code=502, detail=f"โมเดล AI ฝั่งเซิร์ฟเวอร์ตอบกลับข้อผิดพลาด (HTTP {upstream.status_code})")
+        try:
+            data = upstream.json()
+        except ValueError:
+            _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
+            raise HTTPException(status_code=502, detail="โมเดล AI ฝั่งเซิร์ฟเวอร์ส่งข้อมูลไม่ถูกต้อง") from None
+        usage = _extract_gemini_usage(data)
+        candidate = (data.get("candidates") or [{}])[0] if isinstance(data, dict) else {}
+        parts = ((candidate.get("content") or {}).get("parts") or []) if isinstance(candidate, dict) else []
+        text = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text"))
+        if not text.strip():
+            reason = candidate.get("finishReason") if isinstance(candidate, dict) else None
+            _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error=str(reason or "empty_response"))
+            raise HTTPException(status_code=502, detail=f"โมเดล AI ไม่ส่งคำตอบกลับมา ({reason or 'empty response'})")
+        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
+        return text, usage
+
+    # DeepSeek (OpenAI-compatible chat completions)
+    api_key = _env("DEEPSEEK_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="ระบบโควตาฟรี AI ยังไม่ได้ตั้งค่า DEEPSEEK_API_KEY บนเซิร์ฟเวอร์")
+    model = _env("FREE_AI_MODEL") or "deepseek-flash"
+    url = _env("DEEPSEEK_API_BASE") or "https://api.deepseek.com/chat/completions"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0.2,
+        "max_tokens": FREE_LLM_MAX_OUTPUT_TOKENS,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=FREE_LLM_TIMEOUT_SECONDS) as client:
+            upstream = await client.post(url, headers=headers, json=payload)
+    except httpx.HTTPError as exc:
+        log.warning("Free AI DeepSeek network error (%s)", type(exc).__name__)
+        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
+        raise HTTPException(status_code=502, detail="ติดต่อโมเดล AI ฝั่งเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่") from None
+    if upstream.status_code >= 400:
+        log.warning("Free AI DeepSeek returned HTTP %s", upstream.status_code)
+        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=f"http_{upstream.status_code}")
+        raise HTTPException(status_code=502, detail=f"โมเดล AI ฝั่งเซิร์ฟเวอร์ตอบกลับข้อผิดพลาด (HTTP {upstream.status_code})")
+    try:
+        data = upstream.json()
+    except ValueError:
+        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
+        raise HTTPException(status_code=502, detail="โมเดล AI ฝั่งเซิร์ฟเวอร์ส่งข้อมูลไม่ถูกต้อง") from None
+    usage = _extract_openai_usage(data)
+    choices = data.get("choices") if isinstance(data, dict) else None
+    content = ((choices or [{}])[0].get("message") or {}).get("content") if choices else ""
+    if not isinstance(content, str) or not content.strip():
+        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error="empty_response")
+        raise HTTPException(status_code=502, detail="โมเดล AI ไม่ส่งคำตอบกลับมา")
+    _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
+    return content, usage
+
+
+def _parse_explain_response(raw_text: str) -> dict[str, Any]:
+    """The LLM returns only Thai explanation text + optional follow-up suggestions."""
+    text = (raw_text or "").strip()
+    cleaned = text
+    if cleaned.startswith("```"):
+        cleaned = cleaned.removeprefix("```json").removeprefix("```JSON").removeprefix("```")
+        cleaned = cleaned.removesuffix("```").strip()
+    parsed: Any = None
+    try:
+        parsed = json.loads(cleaned)
+    except (ValueError, TypeError):
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(cleaned[start:end + 1])
+            except (ValueError, TypeError):
+                parsed = None
+
+    if not isinstance(parsed, dict):
+        return {"analysis": _clean_text(text, 2000) or "วิเคราะห์โครงสร้างเสร็จแล้ว", "suggestions": []}
+
+    analysis = parsed.get("analysis") or parsed.get("summary") or parsed.get("message") or ""
+    if isinstance(analysis, list):
+        analysis = "\n".join(str(x) for x in analysis if x)
+    analysis = str(analysis).strip() or "วิเคราะห์โครงสร้างเสร็จแล้ว"
+    suggestions: list[str] = []
+    raw_suggestions = parsed.get("suggestions")
+    if isinstance(raw_suggestions, list):
+        for item in raw_suggestions[:3]:
+            clean = _clean_text(item, 36)
+            if clean:
+                suggestions.append(clean)
+    return {"analysis": analysis, "suggestions": suggestions}
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/ai/quota")
+async def ai_quota(request: Request, client_id: str | None = None) -> dict[str, Any]:
+    """Current daily free-credit state for this IP or client id."""
+    user_key = _extract_user_key(request, client_id)
+    snap = _quota_snapshot(user_key)
+    return {**snap, "provider_configured": _free_ai_configured()}
+
+
+@app.post("/api/smc/analyze")
+async def smc_analyze(body: SmcAnalyzeRequest) -> dict[str, Any]:
+    """Deterministic SMC Engine endpoint — pure Python, no LLM, no quota/credits."""
+    if not body.candles:
+        raise HTTPException(status_code=400, detail="ไม่พบข้อมูลแท่งเทียนสำหรับวิเคราะห์")
+    lookback = max(1, min(20, int(body.lookback or smc_engine.DEFAULT_SWING_LOOKBACK)))
+    factor = max(0.5, min(5.0, float(body.displacement_factor or smc_engine.DEFAULT_DISPLACEMENT_FACTOR)))
+    max_drawings = max(1, min(30, int(body.max_drawings or smc_engine.DEFAULT_MAX_DRAWINGS)))
+    candles = [c.model_dump() for c in body.candles]
+    result = smc_engine.analyze_with_metadata(
+        candles,
+        symbol=body.symbol or "unknown",
+        timeframe=str(body.timeframe or "15"),
+        mode=body.mode,
+        lookback=lookback,
+        displacement_factor=factor,
+        max_drawings=max_drawings,
+    )
+    result["source"] = "deterministic-smc-engine"
+    result["cached"] = False
+    return result
+
+
+@app.post("/api/ai/analyze")
+async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
+    """Step 1 AI explanation: sends ONLY deterministic smc_engine JSON to the LLM.
+
+    - Costs 1 credit from the 15/day free quota (BYOK frontend calls provider directly instead).
+    - Cache key: f"{symbol}_{timeframe}_{last_candle_timestamp}_{mode}" (SQLite).
+    - Every LLM call logs prompt_tokens / candidates_tokens / thinking_tokens.
+    """
+    mode = body.mode if body.mode in {"smc", "ict"} else "smc"
+    user_key = _extract_user_key(request, body.client_id)
+    billing_user_id = billing.resolve_user_id(request, client_id=body.client_id)
+
+    structure: dict[str, Any] | None = body.structure if isinstance(body.structure, dict) and body.structure else None
+    if structure is None:
+        if not body.candles:
+            raise HTTPException(status_code=400, detail="ต้องส่ง structure จาก smc_engine หรือแท่งเทียนสำหรับคำนวณก่อน")
+        structure = smc_engine.analyze_with_metadata(
+            [c.model_dump() for c in body.candles],
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            mode=mode,
+        )
+
+    last_ts = body.last_candle_timestamp
+    if last_ts is None:
+        last_ts = structure.get("last_candle_timestamp")
+    if last_ts is None:
+        raise HTTPException(status_code=400, detail="ไม่พบ last_candle_timestamp สำหรับ cache key")
+    try:
+        last_ts_num = float(last_ts)
+        last_ts_clean: int | float = int(last_ts_num) if last_ts_num.is_integer() else last_ts_num
+    except (TypeError, ValueError):
+        last_ts_clean = str(last_ts)
+
+    cache_key = ai_store.make_cache_key(body.symbol, body.timeframe, last_ts_clean, mode)
+
+    # SQLite cache first: a hit never consumes a credit and never calls the LLM.
+    cached_payload = ai_store.cache_get(cache_key, ttl_seconds=FREE_CACHE_TTL_SECONDS)
+    if cached_payload is not None:
+        snap = _quota_snapshot(user_key)
+        return {
+            **cached_payload,
+            "cached": True,
+            "cache_key": cache_key,
+            "charged_source": "cache",
+            "credit_balance": ai_store.get_balance(billing_user_id),
+            **snap,
+        }
+
+    if not _free_ai_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="ระบบโควตาฟรี AI ยังไม่ได้ตั้งค่าคีย์โมเดลบนเซิร์ฟเวอร์ — ใส่ API Key ของคุณเองเพื่อใช้งานได้ทันที หรือใช้โซนจาก SMC Engine ต่อได้ฟรี",
+        )
+
+    # Charge source: purchased ledger credit first (if any), otherwise the 15/day free quota.
+    # Deduction happens only for non-cached LLM calls; on LLM failure the credit/quota is refunded.
+    request_id = uuid.uuid4().hex
+    charged_source = ""
+    credit_ref = f"ai_explain:{cache_key}"
+    credit_balance_before = ai_store.get_balance(billing_user_id)
+    if credit_balance_before >= 1 and ai_store.deduct_credit(
+        billing_user_id,
+        credit_ref,
+        f"ai_explain:{request_id}",
+    ):
+        charged_source = "credit"
+    else:
+        if not _quota_reserve(user_key):
+            snap = _quota_snapshot(user_key)
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "code": "quota_exhausted",
+                    "message": QUOTA_EXHAUSTED_MESSAGE,
+                    "credit_balance": ai_store.get_balance(billing_user_id),
+                    **snap,
+                },
+            )
+        charged_source = "free_quota"
+
+    ctx = {
+        "symbol": body.symbol,
+        "timeframe": body.timeframe,
+        "mode": mode,
+        "last_candle_timestamp": last_ts_clean,
+    }
+    try:
+        raw_text, usage = await _call_free_llm(
+            _explain_system_prompt(mode),
+            _build_explain_user_content(body, structure),
+            ctx,
+        )
+        parsed = _parse_explain_response(raw_text)
+    except HTTPException:
+        if charged_source == "credit":
+            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
+        else:
+            _quota_refund(user_key)
+        raise
+    except Exception:  # noqa: BLE001 - never charge a credit on unexpected failure
+        if charged_source == "credit":
+            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
+        else:
+            _quota_refund(user_key)
+        log.exception("Free AI explanation failed unexpectedly")
+        raise HTTPException(status_code=502, detail="อธิบายโครงสร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง") from None
+
+    payload: dict[str, Any] = {
+        "symbol": body.symbol,
+        "timeframe": body.timeframe,
+        "mode": mode,
+        "last_candle_timestamp": last_ts_clean,
+        "structure": structure,
+        "analysis": parsed["analysis"],
+        "suggestions": parsed["suggestions"],
+        "usage": usage,
+    }
+    ai_store.cache_set(cache_key, payload)
+    snap = _quota_snapshot(user_key)
+    return {
+        **payload,
+        "cached": False,
+        "cache_key": cache_key,
+        "charged_source": charged_source,
+        "credit_balance": ai_store.get_balance(billing_user_id),
+        **snap,
+    }

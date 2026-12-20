@@ -10,6 +10,10 @@ import { initAiTools } from './aiTools.js';
 import { mountWatchProposalCard } from './watchProposalCard.js';
 import { mountQuantPanel } from './quantPanel.js';
 import { installAiToolsDemo } from './aiToolsDemo.js';
+import { mountIcPartnersLink } from './partnerLink.js';
+import { mountCtraderAuth } from './ctraderAuth.js';
+import { mountTransparencyBadge } from './transparencyModal.js';
+import { mountLegalFooter } from './legalFooter.js';
 
 registerLocale(th); // Thai UI (menus, drawing tools, settings); our own strings are written in Thai directly
 
@@ -39,6 +43,10 @@ const alerts = attachAlertsPanel(ws, { local: mode === 'binance', symbols: cfg.s
 initAiTools(ws); // AI chart tools (V.2 step 1)
 mountWatchProposalCard({ create: alerts.create });
 mountQuantPanel(ws); // NextBrain Quant AI sidebar (V.2 step 2; BYOK in localStorage)
+mountIcPartnersLink(); // optional IC Markets cTrader link — hidden unless VITE_IC_PARTNERS_URL is set
+mountCtraderAuth(); // cTrader Open API OAuth (connect button + ?code callback via FastAPI proxy)
+mountTransparencyBadge(); // transparency / support modal (top bar) — IB link only when VITE_IC_PARTNERS_URL is set
+mountLegalFooter(); // footer links: /terms and /privacy (required for Omise storefront review)
 installAiToolsDemo(ws); // window.__testAiTools() - temporary
 mountModeToggle(mode);
 
