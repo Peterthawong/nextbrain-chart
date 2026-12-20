@@ -26,8 +26,8 @@ body.nbc-has-topbar.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-topba
   font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#cbd5e1;
   user-select:none;
 }
-.nbc-topbar-left{display:flex;align-items:center;gap:8px;padding:0 10px;flex-shrink:0;min-width:170px}
-.nbc-topbar-right-side{display:flex;align-items:center;justify-content:flex-end;padding:0 10px;flex-shrink:0;min-width:170px;position:relative}
+.nbc-topbar-left{display:flex;align-items:center;gap:8px;padding:0 10px;flex-shrink:0}
+.nbc-topbar-right-side{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:0 10px;flex-shrink:0;position:relative}
 .nbc-topbar-center{flex:1;min-width:0;display:flex;align-items:flex-end;justify-content:center;overflow:hidden}
 
 .nbc-topbar-icon-btn{
@@ -61,10 +61,11 @@ body.nbc-has-topbar.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-topba
 }
 .nbc-feedback-menu a:hover{background:#1a2234;color:#fff}
 
+/* Custom app actions live in the new Top Bar (row 1) so Vela's own toolbar row 2
+   (symbol / timeframe / style / layout / indicators / undo-redo ...) is never covered. */
 #nbc-topbar-right{
-  position:fixed; top:calc(var(--nbc-topbar-h) + 5px); right:12px; z-index:62;
-  display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px;
-  max-width:calc(100vw - 24px); pointer-events:none;
+  position:static; display:flex; align-items:center; justify-content:flex-end; gap:5px;
+  flex-wrap:nowrap; pointer-events:auto;
 }
 #nbc-topbar-right > *{pointer-events:auto}
 .nbc-top-btn{
@@ -84,10 +85,10 @@ body.nbc-has-topbar.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-topba
 
 @media (max-width:720px){
   .nbc-topbar-left{min-width:0;padding:0 6px;gap:5px}
-  .nbc-topbar-right-side{min-width:0;padding:0 6px}
+  .nbc-topbar-right-side{min-width:0;padding:0 6px;gap:4px}
   .nbc-topbar-brand span:last-child{display:none}
-  #nbc-topbar-right{top:calc(var(--nbc-topbar-h) + 4px);right:8px;gap:4px}
-  .nbc-top-btn{height:26px;padding:0 7px;font-size:10px}
+  #nbc-topbar-right{gap:3px}
+  .nbc-top-btn{height:25px;padding:0 6px;font-size:9.5px}
   .nbc-feedback-menu{right:2px}
 }
 `;
@@ -128,12 +129,11 @@ export function mountTopBar({ onToggleSidebar } = {}) {
   }
   document.body.classList.add('nbc-has-topbar');
 
-  // Ensure second-row toolbar exists first.
-  const toolbar = getTopBarSlot();
-
   if (document.getElementById(APP_TOP_BAR_ID)) {
-    return { element: document.getElementById(APP_TOP_BAR_ID), toolbar, tabsSlot: getChartTabsSlot() };
+    return { element: document.getElementById(APP_TOP_BAR_ID), toolbar: getTopBarSlot(), tabsSlot: getChartTabsSlot() };
   }
+  // Custom actions cluster (clear AI / bell / +Quant / transparency / pro mode switch).
+  const toolbar = getTopBarSlot();
 
   const topbar = Object.assign(document.createElement('header'), {
     id: APP_TOP_BAR_ID,
@@ -213,7 +213,7 @@ export function mountTopBar({ onToggleSidebar } = {}) {
     if (e.key === 'Escape') setMenu(false);
   });
 
-  right.append(feedbackBtn, menu);
+  right.append(toolbar, feedbackBtn, menu);
   topbar.append(left, tabsSlot, right);
   document.body.append(topbar);
 

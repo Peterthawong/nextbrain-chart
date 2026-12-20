@@ -46,7 +46,10 @@ const { tabs: initialTabs, activeId } = getInitialTabs({
 });
 const activeTab = initialTabs.find((t) => t.id === activeId) ?? initialTabs[0];
 const ws = new VelaWorkspace('#app', {
-  layout: false,
+  // '1' (not false) keeps Vela's full toolbar row: symbol, timeframe, style, layout picker,
+  // indicators, alerts and undo/redo. Tabs still switch the single active chart via setMarket.
+  layout: '1',
+  symbol: activeTab.symbol,
   timeframe: activeTab.timeframe,
   theme: 'dark',
   locale: 'th',
