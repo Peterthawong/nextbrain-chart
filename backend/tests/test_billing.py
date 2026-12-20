@@ -70,3 +70,19 @@ def test_checkout_needs_omise_configuration(client, omise, monkeypatch):
     monkeypatch.delenv("OMISE_SECRET_KEY")
     assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
     assert omise.requests == []
+
+
+def test_charge_without_an_order_grants_nothing(omise, webhook):
+    omise.charges["chrg_test_orphan"] = {"id": "chrg_test_orphan", "paid": True, "status": "successful",
+                                         "amount": 9900, "currency": "THB"}
+    body = webhook("chrg_test_orphan").json()
+    assert (body["credited"], body["reason"]) == (False, "order_not_found")
+
+
+def test_charge_unknown_to_omise_grants_nothing(omise, webhook):
+    assert webhook("chrg_test_typo").status_code == 502
+
+
+def test_balance_endpoint(client, buy):
+    buy("buyer")
+    assert client.get("/api/billing/balance?client_id=buyer").json()["balance"] == 60
