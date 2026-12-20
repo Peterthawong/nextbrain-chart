@@ -9,9 +9,21 @@ export const CLIENT_ID_KEY = 'nbc.clientId';
 export const QUOTA_EXHAUSTED_MESSAGE =
   'วันนี้ใช้โควตาฟรีครบ 15 ครั้งแล้ว — ใส่ API Key ของคุณเองเพื่อใช้ต่อแบบไม่จำกัด (0 บาท) หรือสมัคร 99 บาท/เดือน เพื่อช่วยค่าเซิร์ฟเวอร์';
 
+let warnedMissingApiBase = false;
+
 export function getBackendUrl() {
-  const raw = String(import.meta.env?.VITE_BACKEND_URL ?? '').trim();
-  return raw.replace(/\/+$/, '');
+  const env = import.meta.env ?? {};
+  // Production (Cloudflare Pages frontend -> Render backend) uses VITE_API_BASE_URL.
+  // VITE_BACKEND_URL is kept as fallback for local dev / older deployments.
+  // Empty string => same-origin /api (Vite dev proxy); on static hosting POST would 405.
+  const apiBase = String(env.VITE_API_BASE_URL ?? '').trim();
+  const legacyBase = String(env.VITE_BACKEND_URL ?? '').trim();
+  const raw = (apiBase || legacyBase).replace(/\/+$/, '');
+  if (!raw && env.PROD && !warnedMissingApiBase) {
+    warnedMissingApiBase = true;
+    console.warn('[NextBrain] VITE_API_BASE_URL is not set — API requests will hit the static frontend origin and may return HTTP 405. Set VITE_API_BASE_URL to the Render backend URL.');
+  }
+  return raw.replace(/\/api$/i, '');
 }
 
 export function getClientId() {
@@ -39,6 +51,10 @@ function errorFromResponse(status, payload) {
     : (detail?.message || payload?.message || payload?.error || `เซิร์ฟเวอร์ตอบกลับ HTTP ${status}`);
   const err = new Error(msg);
   err.status = status;
+  if (status === 405) {
+    err.message = 'เซิร์ฟเวอร์ปลายทางไม่รองรับคำขอนี้ (HTTP 405) — กรุณาตรวจสอบว่าได้ตั้งค่า VITE_API_BASE_URL ชี้ไปที่ Backend บน Render แล้ว';
+    err.code = 'method_not_allowed';
+  }
   if (status === 429 || detail?.code === 'quota_exhausted') {
     err.code = 'quota_exhausted';
     err.message = detail?.message || QUOTA_EXHAUSTED_MESSAGE;

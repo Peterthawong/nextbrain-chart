@@ -27,13 +27,14 @@ body.nbc-has-topbar.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-topba
   user-select:none;
 }
 .nbc-topbar-left{display:flex;align-items:center;gap:8px;padding:0 10px;flex-shrink:0}
+.nbc-topbar-left-actions{display:flex;align-items:center;gap:5px}
 .nbc-topbar-right-side{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:0 10px;flex-shrink:0;position:relative}
 .nbc-topbar-center{flex:1;min-width:0;display:flex;align-items:flex-end;justify-content:center;overflow:hidden}
 
 .nbc-topbar-icon-btn{
   width:28px;height:28px;padding:0;display:inline-grid;place-items:center;flex-shrink:0;
   background:transparent;border:1px solid transparent;border-radius:6px;color:#94a3b8;cursor:pointer;
-  transition:background .15s,color .15s,border-color .15s;
+  transition:background .18s ease,color .18s ease,border-color .18s ease;
 }
 .nbc-topbar-icon-btn:hover{background:#141b29;color:#f1f5f9}
 .nbc-topbar-icon-btn.active{background:#172554;border-color:#2b4a78;color:#fff}
@@ -44,7 +45,7 @@ body.nbc-has-topbar.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-topba
   height:28px;padding:0 8px;display:inline-flex;align-items:center;gap:5px;
   background:transparent;border:1px solid transparent;border-radius:6px;
   color:#94a3b8;font:11.5px system-ui,sans-serif;cursor:pointer;white-space:nowrap;
-  transition:background .15s,color .15s;
+  transition:background .18s ease,color .18s ease;
 }
 .nbc-topbar-feedback-btn:hover,.nbc-topbar-feedback-btn.open{background:#141b29;color:#e2e8f0}
 .nbc-topbar-feedback-btn svg{opacity:.85}
@@ -72,7 +73,7 @@ body.nbc-has-topbar.nbc-has-legal-footer #app{height:calc(100% - var(--nbc-topba
   height:28px; padding:0 9px; display:inline-flex; align-items:center; justify-content:center; gap:5px;
   font:11px/1 system-ui,-apple-system,sans-serif; color:#cbd5e1;
   background:rgba(15,19,28,.92); border:1px solid #2a3142; border-radius:6px;
-  cursor:pointer; white-space:nowrap; transition:background .15s,border-color .15s,color .15s;
+  cursor:pointer; white-space:nowrap; transition:background .18s ease,border-color .18s ease,color .18s ease;
 }
 .nbc-top-btn:hover:not(:disabled){background:#1a2234;border-color:#60a5fa;color:#fff}
 .nbc-top-btn:disabled{opacity:.4;cursor:default}
@@ -120,6 +121,10 @@ export function getChartTabsSlot() {
   return document.getElementById(CHART_TABS_ID);
 }
 
+export function getTopBarLeftSlot() {
+  return document.getElementById('nbc-topbar-left-actions');
+}
+
 export function mountTopBar({ onToggleSidebar } = {}) {
   if (!document.getElementById('nbc-topbar-css')) {
     document.head.append(Object.assign(document.createElement('style'), {
@@ -155,8 +160,13 @@ export function mountTopBar({ onToggleSidebar } = {}) {
   const brand = Object.assign(document.createElement('div'), { className: 'nbc-topbar-brand' });
   brand.append(createLogoMark(20), Object.assign(document.createElement('span'), { textContent: 'Next Brain' }));
 
+  const leftActions = Object.assign(document.createElement('div'), {
+    id: 'nbc-topbar-left-actions',
+    className: 'nbc-topbar-left-actions',
+  });
+
   const left = Object.assign(document.createElement('div'), { className: 'nbc-topbar-left' });
-  left.append(sidebarBtn, brand);
+  left.append(sidebarBtn, brand, leftActions);
 
   // ---- Center: chart tabs slot
   const tabsSlot = Object.assign(document.createElement('div'), {

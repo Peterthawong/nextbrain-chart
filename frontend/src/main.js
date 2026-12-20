@@ -3,7 +3,7 @@ import { HyperliquidProvider } from '@luxalgo/vela/providers/hyperliquid';
 import { registerLocale } from '@luxalgo/vela/plugin';
 import th from '@luxalgo/vela/locales/th';
 import { MODES, getMode, mountModeToggle } from './sourceMode.js';
-import { mountTopBar } from './topBar.js';
+import { mountTopBar, getTopBarLeftSlot } from './topBar.js';
 import { mountClearAiDrawingsButton } from './clearAiDrawingsButton.js';
 import { isProMode } from './proMode.js';
 import { getInitialTabs, mountChartTabs } from './chartTabs.js';
@@ -32,7 +32,8 @@ const cfg = MODES[mode] ?? MODES.binance;
 
 let quantPanel = null;
 const topBar = mountTopBar({ onToggleSidebar: () => quantPanel?.toggle?.() });
-if (proMode) mountModeToggle(mode); // MT5 switch lives on the second-row toolbar (never bottom-right)
+// Pro-only MT5 switch sits in the left Top Bar group (right side keeps only the 4 core actions).
+if (proMode) mountModeToggle(mode, { container: getTopBarLeftSlot() });
 
 const providers = mode === 'binance'
   ? { ...cfg.providers(), hyperliquid: () => new HyperliquidProvider() }
