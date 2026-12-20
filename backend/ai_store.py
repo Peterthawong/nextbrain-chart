@@ -48,18 +48,27 @@ def cache_get(cache_key: str, ttl_seconds: float | None = None) -> dict[str, Any
         return data if isinstance(data, dict) else None
 
 
+def cache_is_fresh(conn: db.Connection, cache_key: str, ttl_seconds: float) -> bool:
+    return conn.execute("SELECT 1 FROM ai_cache WHERE cache_key = ? AND created_at >= ?",
+                        (cache_key, time.time() - ttl_seconds)).fetchone() is not None
+
+
+def cache_put(conn: db.Connection, cache_key: str, payload: dict[str, Any]) -> None:
+    conn.execute(
+        """
+        INSERT INTO ai_cache (cache_key, payload_json, created_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            created_at = excluded.created_at
+        """,
+        (cache_key, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), time.time()),
+    )
+
+
 def cache_set(cache_key: str, payload: dict[str, Any]) -> None:
     with db.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO ai_cache (cache_key, payload_json, created_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(cache_key) DO UPDATE SET
-                payload_json = excluded.payload_json,
-                created_at = excluded.created_at
-            """,
-            (cache_key, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), time.time()),
-        )
+        cache_put(conn, cache_key, payload)
 
 
 def log_llm_usage(
@@ -203,86 +212,6 @@ def get_balance(user_id: str) -> int:
     return max(0, int(row["balance"] or 0))
 
 
-def deduct_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> bool:
-    """Atomically deduct 1 credit only when the unexpired balance is at least 1.
-
-    Idempotent: calling again with the same idempotency_key returns True without deducting twice.
-    """
-    if not user_id or not idempotency_key:
-        return False
-    now_iso = _now_iso()
-    with db.connect() as conn:
-        conn.begin_exclusive(f"credits:{user_id}")
-        existing = conn.execute(
-            "SELECT user_id, delta FROM credit_ledger WHERE idempotency_key = ?",
-            (idempotency_key,),
-        ).fetchone()
-        if existing:
-            conn.rollback()
-            return existing["user_id"] == user_id and int(existing["delta"]) < 0
-
-        # A deduction and its refund carry the expiry of the purchase they belong to, so the sum per
-        # expiry is what is left of that purchase. Use the one that expires first. A negative sum, from
-        # a correction by hand, counts against the others.
-        lots = conn.execute(
-            """
-            SELECT expires_at, SUM(delta) AS remaining
-            FROM credit_ledger
-            WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)
-            GROUP BY expires_at
-            ORDER BY (expires_at IS NULL), expires_at
-            """,
-            (user_id, now_iso),
-        ).fetchall()
-        lot = next((row for row in lots if row["remaining"] > 0), None)
-        if lot is None or sum(row["remaining"] for row in lots) < 1:
-            conn.rollback()
-            return False
-        conn.execute(
-            """
-            INSERT INTO credit_ledger (
-                user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
-            ) VALUES (?, -1, 'ai_explain', ?, ?, ?, ?)
-            """,
-            (user_id, ref_id, idempotency_key, lot["expires_at"], time.time()),
-        )
-        conn.commit()
-        return True
-
-
-def refund_credit(user_id: str, debit_key: str, idempotency_key: str) -> bool:
-    """Undo the deduction made with debit_key (idempotent). False when there is no such deduction."""
-    if not user_id or not debit_key or not idempotency_key:
-        return False
-    with db.connect() as conn:
-        conn.begin_exclusive(f"credits:{user_id}")
-        existing = conn.execute(
-            "SELECT user_id, delta FROM credit_ledger WHERE idempotency_key = ?",
-            (idempotency_key,),
-        ).fetchone()
-        if existing:
-            conn.rollback()
-            return existing["user_id"] == user_id and int(existing["delta"]) > 0
-
-        debit = conn.execute(
-            "SELECT ref_id, expires_at FROM credit_ledger WHERE idempotency_key = ? AND user_id = ? AND delta < 0",
-            (debit_key, user_id),
-        ).fetchone()
-        if not debit:
-            conn.rollback()
-            return False
-        conn.execute(
-            """
-            INSERT INTO credit_ledger (
-                user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
-            ) VALUES (?, 1, 'refund_error', ?, ?, ?, ?)
-            """,
-            (user_id, debit["ref_id"], idempotency_key, debit["expires_at"], time.time()),
-        )
-        conn.commit()
-        return True
-
-
 def mark_order_paid_and_grant_credits(
     omise_charge_id: str,
     *,
@@ -342,8 +271,11 @@ def recent_credit_ledger(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+INTEGRITY_ERRORS = ("paid_without_credits", "credits_without_payment", "refunds_without_deduction", "overspent_purchases")
+
+
 def integrity_report() -> dict[str, int]:
-    """Totals to compare before and after a restore. The last three must always be 0. Changes nothing."""
+    """Totals to compare before and after a restore. INTEGRITY_ERRORS must always be 0. Changes nothing."""
     queries = {
         "users": "SELECT COUNT(*) AS n FROM users",
         "orders": "SELECT COUNT(*) AS n FROM payment_orders",
@@ -351,6 +283,7 @@ def integrity_report() -> dict[str, int]:
         "paid_thb": "SELECT COALESCE(SUM(amount_thb), 0) AS n FROM payment_orders WHERE status = 'paid'",
         "ledger_rows": "SELECT COUNT(*) AS n FROM credit_ledger",
         "ledger_sum": "SELECT COALESCE(SUM(delta), 0) AS n FROM credit_ledger",
+        "unfinished_jobs": "SELECT COUNT(*) AS n FROM ai_jobs WHERE status = 'pending'",
         "last_ledger_id": "SELECT COALESCE(MAX(id), 0) AS n FROM credit_ledger",
         "paid_without_credits": """
             SELECT COUNT(*) AS n FROM payment_orders o WHERE o.status = 'paid' AND NOT EXISTS (
@@ -360,9 +293,13 @@ def integrity_report() -> dict[str, int]:
         "credits_without_payment": """
             SELECT COUNT(*) AS n FROM credit_ledger l WHERE l.reason = 'purchase' AND NOT EXISTS (
                 SELECT 1 FROM payment_orders o WHERE o.order_id = l.ref_id AND o.status = 'paid')""",
-        "users_below_zero": """
+        "refunds_without_deduction": """
+            SELECT COUNT(*) AS n FROM credit_ledger r WHERE r.reason = 'refund_error' AND NOT EXISTS (
+                SELECT 1 FROM credit_ledger l WHERE l.user_id = r.user_id AND l.delta = -1
+                  AND l.idempotency_key = REPLACE(r.idempotency_key, 'refund_error:', 'ai_explain:'))""",
+        "overspent_purchases": """
             SELECT COUNT(*) AS n FROM (
-                SELECT user_id FROM credit_ledger GROUP BY user_id HAVING SUM(delta) < 0) AS negative""",
+                SELECT user_id FROM credit_ledger GROUP BY user_id, expires_at HAVING SUM(delta) < 0) AS negative""",
     }
     with db.connect(migrate=False) as conn:
         return {name: int(conn.execute(sql).fetchone()["n"]) for name, sql in queries.items()}

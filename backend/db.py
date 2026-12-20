@@ -92,6 +92,15 @@ CREATE TABLE IF NOT EXISTS usage_counters (
     used INTEGER NOT NULL,
     PRIMARY KEY (day, counter)
 );
+CREATE TABLE IF NOT EXISTS ai_jobs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_jobs_pending ON ai_jobs(user_id, cache_key) WHERE status = 'pending';
 """
 
 # Applied in order, once each. Never edit an entry that has reached a real database: add a new one.
@@ -170,6 +179,18 @@ POSTGRES_MIGRATIONS: list[str] = [
         used INTEGER NOT NULL CHECK (used >= 0),
         PRIMARY KEY (day, counter)
     );
+    """,
+    """
+    CREATE TABLE ai_jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        cache_key TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'done', 'refunded')),
+        created_at DOUBLE PRECISION NOT NULL,
+        finished_at DOUBLE PRECISION
+    );
+    CREATE UNIQUE INDEX idx_ai_jobs_pending ON ai_jobs(user_id, cache_key) WHERE status = 'pending';
+    CREATE INDEX idx_ai_jobs_created_at ON ai_jobs(created_at);
     """,
 ]
 

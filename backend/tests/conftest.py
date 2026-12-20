@@ -23,6 +23,7 @@ os.environ["FRONTEND_ORIGIN"] = "http://localhost:5173"  # read once, when main 
 import ai_store  # noqa: E402
 import auth  # noqa: E402
 import billing  # noqa: E402
+import credit_jobs  # noqa: E402
 import db  # noqa: E402
 import limits  # noqa: E402
 import main  # noqa: E402
@@ -120,6 +121,11 @@ def uid(name):
 
 def balance(name):
     return ai_store.get_balance(uid(name))
+
+
+def spend(user_id, key):
+    """Start an answer that costs one credit. False when it was not charged."""
+    return credit_jobs.start(user_id, f"question-{key}", key, answer_ttl=900)[0] == credit_jobs.STARTED
 
 
 @pytest.fixture(autouse=True)

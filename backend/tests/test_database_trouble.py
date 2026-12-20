@@ -6,6 +6,7 @@ import threading
 import time
 
 import ai_store
+import credit_jobs
 import db as store
 import httpx
 import main
@@ -90,14 +91,18 @@ def test_free_answer_is_delivered_when_the_database_locks_afterwards(explain, ll
     db.off()
 
 
-def test_failed_refund_is_logged_for_follow_up(explain, llm, buy, db, monkeypatch, caplog):
+def test_failed_refund_is_done_later(explain, llm, buy, db, monkeypatch):
     buy("user-1")
     llm.error = RuntimeError("boom")
     lock_during_ai_call(monkeypatch, llm, db)
     assert explain("user-1").status_code == 502
     db.off()
-    record, = [r for r in caplog.records if r.levelname == "CRITICAL"]
-    assert uid("user-1") in record.getMessage()
+    assert balance("user-1") == 59
+    assert credit_jobs.refund_stale() == 0  # not old enough to be sure
+    monkeypatch.setattr(credit_jobs, "STALE_SECONDS", 0)
+    assert credit_jobs.refund_stale() == 1
+    assert credit_jobs.refund_stale() == 0
+    assert balance("user-1") == 60
 
 
 def test_webhook_fails_while_locked_and_works_when_omise_sends_it_again(client, omise, webhook, db):
@@ -150,14 +155,14 @@ def test_request_cancelled_during_the_deduction_keeps_the_credit(monkeypatch, en
     """The thread cannot be stopped, so the deduction still commits and must be undone."""
     buy("user-1")
     entered, release = threading.Event(), threading.Event()
-    deduct = ai_store.deduct_credit
+    start = credit_jobs.start
 
-    def slow_deduct(*args):
+    def slow_start(*args, **kwargs):
         entered.set()
         release.wait(10)
-        return deduct(*args)
+        return start(*args, **kwargs)
 
-    monkeypatch.setattr(ai_store, "deduct_credit", slow_deduct)
+    monkeypatch.setattr(credit_jobs, "start", slow_start)
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
@@ -182,14 +187,14 @@ def test_request_cancelled_during_the_deduction_keeps_the_credit(monkeypatch, en
 def test_connection_lost_while_saving_the_deduction(monkeypatch, explain, buy, llm, saved):
     """The server cannot tell which of the two happened. The customer must have 60 either way."""
     buy("user-1")
-    deduct = ai_store.deduct_credit
+    start = credit_jobs.start
 
-    def lose_connection(*args):
+    def lose_connection(*args, **kwargs):
         if saved:
-            deduct(*args)
+            start(*args, **kwargs)
         raise store.StoreError("connection lost")
 
-    monkeypatch.setattr(ai_store, "deduct_credit", lose_connection)
+    monkeypatch.setattr(credit_jobs, "start", lose_connection)
     assert explain("user-1").status_code == 503
     store.drain()
     assert balance("user-1") == 60
@@ -198,8 +203,8 @@ def test_connection_lost_while_saving_the_deduction(monkeypatch, explain, buy, l
 
 def test_cancelled_refund_does_not_hold_up_the_server(monkeypatch, engine_result, buy):
     buy("user-1")
-    release, refund = threading.Event(), ai_store.refund_credit
-    monkeypatch.setattr(ai_store, "refund_credit", lambda *args: release.wait(10) and refund(*args))
+    release, refund = threading.Event(), credit_jobs.refund
+    monkeypatch.setattr(credit_jobs, "refund", lambda *args: release.wait(10) and refund(*args))
 
     async def run():
         started = asyncio.Event()
@@ -229,11 +234,11 @@ def test_many_cancelled_requests_cannot_block_the_database_threads(monkeypatch, 
     """Undoing waits for its own deduction in the same small pool, so it must never wait for one still in the queue."""
     buy("user-1")
     count = store.POOL_SIZE * 2 * 4
-    release, deduct = threading.Event(), ai_store.deduct_credit
-    monkeypatch.setattr(ai_store, "deduct_credit", lambda *args: release.wait(10) and deduct(*args))
+    release, start = threading.Event(), credit_jobs.start
+    monkeypatch.setattr(credit_jobs, "start", lambda *args, **kwargs: release.wait(10) and start(*args, **kwargs))
 
     async def run():
-        jobs = [asyncio.create_task(main._deduct_credit(uid("user-1"), "ref", f"request-{i}")) for i in range(count)]
+        jobs = [asyncio.create_task(main._start_job(uid("user-1"), f"question-{i}", f"job-{i}")) for i in range(count)]
         await asyncio.sleep(0.1)
         for job in jobs:
             job.cancel()
@@ -246,16 +251,3 @@ def test_many_cancelled_requests_cannot_block_the_database_threads(monkeypatch, 
     assert not store._pending
     assert balance("user-1") == 60
     assert len(ai_store.recent_credit_ledger(uid("user-1"), limit=500)) == 1 + 2 * count
-
-
-def test_deduction_that_cannot_be_confirmed_is_logged_for_follow_up(monkeypatch, explain, buy, caplog):
-    """The connection broke and no deduction is visible yet. It may still appear."""
-    buy("user-1")
-
-    def lose_connection(*args):
-        raise store.StoreError("connection lost")
-
-    monkeypatch.setattr(ai_store, "deduct_credit", lose_connection)
-    assert explain("user-1").status_code == 503
-    store.drain()
-    assert [r for r in caplog.records if r.levelname == "WARNING" and uid("user-1") in r.getMessage()]

@@ -7,10 +7,11 @@ from urllib.parse import urlsplit
 
 import ai_store
 import auth
+import credit_jobs
 import db
 import limits
 import pytest
-from conftest import balance, signed_in, uid
+from conftest import balance, signed_in, spend, uid
 
 pytestmark = pytest.mark.postgres
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -42,7 +43,9 @@ def count_tables(url):
 @pytest.fixture
 def backup(tmp_path, buy):
     buy("user-1")
-    ai_store.deduct_credit(uid("user-1"), "ref", "key-1")
+    spend(uid("user-1"), "key-1")
+    credit_jobs.finish("key-1", "question-key-1", {"analysis": "x"})
+    spend(uid("user-1"), "key-2")  # still being answered when the backup is made
     ai_store.cache_set("k", {"analysis": "x"})
     limits.free_reserve({"ip:203.0.113.1": 60, limits.EVERYONE: 500})
     key = tmp_path / "key.txt"
@@ -66,10 +69,11 @@ def test_restored_database_has_the_same_money_and_keeps_working(backup, target, 
     user_id, old_session = uid("user-1"), signed_in("user-1")
     db.close()
     monkeypatch.setenv("DATABASE_URL", target)
+    assert ai_store.get_balance(user_id) == 58
+    monkeypatch.setattr(credit_jobs, "STALE_SECONDS", 0)
+    assert credit_jobs.refund_stale() == 1
     assert ai_store.get_balance(user_id) == 59
-    assert ai_store.deduct_credit(user_id, "ref", "key-1") is True  # already charged before the backup
-    assert ai_store.get_balance(user_id) == 59
-    assert ai_store.deduct_credit(user_id, "ref", "key-2") is True
+    assert spend(user_id, "key-3")
     assert ai_store.get_balance(user_id) == 58
     with db.connect() as conn:  # addresses are deleted after a few days, so they must not live on in backups
         assert conn.execute("SELECT COUNT(*) AS n FROM usage_counters").fetchone()["n"] == 0
@@ -84,7 +88,7 @@ def test_restore_refuses_a_database_that_is_in_use(backup):
     res = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=os.environ["DATABASE_URL"])
     assert res.returncode != 0
     assert "already has" in res.stderr
-    assert balance("user-1") == 59
+    assert balance("user-1") == 58
 
 
 def test_damaged_backup_restores_nothing(backup, target):
