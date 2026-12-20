@@ -36,11 +36,31 @@ function chartOf(cell) {
 const defaultProvider = () => (getMode() === 'mt5' ? 'mt5' : 'binance');
 const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 
-/** OHLCV candles -> `[{ time, open, high, low, close, volume }]` (ascending). Defaults to the active chart. */
+/** Whether a chart is replaying the past. */
+export function isReplaying(cell) {
+  return Boolean(ws && chartOf(cell).replay?.state.active);
+}
+
+/** The engine and the AI do not know about a replay yet: their zones would show the future on a chart of the past. */
+export function refuseDuringReplay() {
+  if (isReplaying()) throw new Error('ระหว่าง Replay ยังวิเคราะห์ไม่ได้ กดออกจาก Replay ก่อนครับ');
+}
+
+/**
+ * OHLCV candles -> `[{ time, open, high, low, close, volume }]` (ascending). Defaults to the active chart.
+ * While that chart replays the past, candles after the replay's bar are left out.
+ */
 export async function getCandles({ symbol, timeframe, startTime, endTime, limit = 100, cell } = {}) {
   const chart = chartOf(cell);
   const { provider, ticker } = parseSymbol(symbol ?? chart.market.symbol, defaultProvider());
-  return fetchCandles({ provider, ticker, timeframe: timeframe ?? chart.market.timeframe, startTime, endTime, limit });
+  const tf = timeframe ?? chart.market.timeframe;
+  if (!isReplaying(cell)) return fetchCandles({ provider, ticker, timeframe: tf, startTime, endTime, limit });
+  const { cursorTime } = chart.replay.state;
+  if (cursorTime == null) throw new Error('กราฟ Replay ยังโหลดไม่เสร็จ');
+  // The replay stands at the close of its newest bar; a candle of any timeframe counts once it closed by then.
+  const last = cursorTime + tfToMs(chart.market.timeframe) - tfToMs(tf);
+  const candles = await fetchCandles({ provider, ticker, timeframe: tf, startTime, endTime: Math.min(endTime ?? last, last), limit });
+  return candles.filter((c) => c.time <= last);
 }
 
 function groupIds(chart) {
@@ -311,6 +331,20 @@ export function listAiDrawings({ cell } = {}) {
     }
     return item;
   });
+}
+
+/**
+ * Hide the zones on one chart, on screen only: no edit, no undo step, nothing saved. Plan boxes stay.
+ * Vela drops the stand-ins when the chart's drawings change, so call it again after each change.
+ */
+export function hideAiZones(cell) {
+  const { drawings } = chartOf(cell);
+  const zones = new Set(listAiDrawings({ cell }).filter((d) => d.type !== 'position').map((d) => d.id));
+  const docs = drawings.all().filter((d) => zones.has(d.id)).map((d) => ({ ...d, visible: false }));
+  if (docs.length) drawings.setExternalDrag(docs);
+}
+export function showAiZones(cell) {
+  chartOf(cell).drawings.setExternalDrag(null);
 }
 
 /** Remove the given AI drawing ids (or every AI drawing when omitted). Ids outside the AI group are ignored. */

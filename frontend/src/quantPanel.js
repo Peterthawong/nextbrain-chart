@@ -13,7 +13,7 @@ import { ANALYSIS_MODES, getAnalysisMode, setAnalysisMode } from './analysisMode
 import { fetchFreeQuota, FREE_QUOTA_LIMIT, QUOTA_EXHAUSTED_MESSAGE } from './freeQuota.js';
 import { runStructureAnalysis, runStructureExplanation, buildStructureSummary } from './freeAnalysis.js';
 import { createTradePlanCalculator } from './tradePlanCalculator.js';
-import { clearAiDrawings, getCandles, addPosition } from './aiTools.js';
+import { clearAiDrawings, getCandles, addPosition, isReplaying, refuseDuringReplay } from './aiTools.js';
 import { fetchCreditBalance, openPromptPayModal } from './billing.js';
 import { createUserIdRow } from './userId.js';
 import { fetchLoginConfig, logout, openLoginModal } from './login.js';
@@ -537,6 +537,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     if (running) return;
     const text = composerInput.value.trim();
     if (!text) { composerInput.focus(); return; }
+    if (refuseInReplay()) return;
     const info = getChartInfo();
     const chartChanged = !lastStructure
       || lastStructure.symbol !== info.symbol
@@ -608,7 +609,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
 
   async function getLastPrice() {
     const info = getChartInfo();
-    if (lastStructure
+    if (lastStructure && !isReplaying()
       && lastStructure.symbol === info.symbol
       && String(lastStructure.timeframe) === String(info.timeframe)
       && Number.isFinite(lastStructure.structure?.last_close)) {
@@ -641,7 +642,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
         }
       }
       const info = getChartInfo();
-      const lastTs = lastStructure
+      const lastTs = lastStructure && !isReplaying()
         && lastStructure.symbol === info.symbol
         && String(lastStructure.timeframe) === String(info.timeframe)
         ? Number(lastStructure.structure?.last_candle_timestamp)
@@ -748,8 +749,12 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     updateExplainState();
   };
 
+  function refuseInReplay() {
+    try { refuseDuringReplay(); return false; } catch (err) { addMessage('error', err.message); return true; }
+  }
+
   async function runStepOne() {
-    if (running) return;
+    if (running || refuseInReplay()) return;
     setBusy(true);
     abortCtrl = new AbortController();
     const chartInfo = getChartInfo();
@@ -789,7 +794,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   }
 
   async function runExplain() {
-    if (running || !lastStructure) return;
+    if (running || !lastStructure || refuseInReplay()) return;
     const info = lastStructure;
     const byok = hasKey();
     setBusy(true);

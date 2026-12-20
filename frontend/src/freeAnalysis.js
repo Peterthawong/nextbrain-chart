@@ -4,7 +4,7 @@
  * `/api/smc/analyze`, and draws the returned exact zones with the existing Vela aiTools.
  * AI explanation is a separate optional action (`runStructureExplanation`).
  */
-import { getCandles, addZone, clearAiDrawings, AI_ZONE_TYPES } from './aiTools.js';
+import { getCandles, addZone, clearAiDrawings, refuseDuringReplay, AI_ZONE_TYPES } from './aiTools.js';
 import { analyzeSmc, explainStructureFree } from './freeQuota.js';
 
 const fmtTf = (tf) => {
@@ -28,6 +28,7 @@ export async function runStructureAnalysis({
   onStage,
   signal,
 }) {
+  refuseDuringReplay();
   const startedAt = performance.now();
   const symbol = chartInfo?.symbol ?? 'unknown';
   const timeframe = String(chartInfo?.timeframe ?? '15');
@@ -39,6 +40,7 @@ export async function runStructureAnalysis({
 
   onStage?.('engine', `SMC Engine กำลังคำนวณโครงสร้าง ${modeLabel}...`);
   const data = await analyzeSmc({ symbol, timeframe, mode, candles, lookback, signal });
+  refuseDuringReplay(); // one may have started while the engine was working
 
   const drawings = Array.isArray(data.drawings) ? data.drawings : [];
   const ids = [];
