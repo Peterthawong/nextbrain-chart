@@ -1,5 +1,6 @@
 """Who pays for an explanation, and when the charge is given back."""
 import ai_store
+import pytest
 from fastapi import HTTPException
 
 
@@ -27,15 +28,20 @@ def test_purchased_credit_is_used_before_free_quota(explain, llm, buy):
     assert (body["charged_source"], body["credit_balance"], body["quota_remaining"]) == ("credit", 59, 15)
 
 
-def test_failed_ai_call_returns_the_credit(explain, llm, buy):
+FAILURES = [HTTPException(status_code=502, detail="down"), RuntimeError("boom")]
+
+
+@pytest.mark.parametrize("error", FAILURES, ids=["provider error", "unexpected error"])
+def test_failed_ai_call_returns_the_credit(explain, llm, buy, error):
     buy("user-1")
-    llm.error = HTTPException(status_code=502, detail="down")
+    llm.error = error
     assert explain().status_code == 502
     assert ai_store.get_balance("user-1") == 60
 
 
-def test_failed_ai_call_returns_the_free_quota(client, explain, llm):
-    llm.error = RuntimeError("boom")
+@pytest.mark.parametrize("error", FAILURES, ids=["provider error", "unexpected error"])
+def test_failed_ai_call_returns_the_free_quota(client, explain, llm, error):
+    llm.error = error
     assert explain().status_code == 502
     assert client.get("/api/ai/quota?client_id=user-1").json()["quota_remaining"] == 15
 
