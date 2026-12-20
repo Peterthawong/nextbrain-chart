@@ -32,7 +32,7 @@ def test_same_key_is_charged_once():
 def test_same_key_is_refunded_once():
     grant("u")
     ai_store.deduct_credit("u", "ref", "one-key")
-    assert all(in_parallel(lambda _: ai_store.refund_credit("u", "ref", "refund-key"), 8))
+    assert all(in_parallel(lambda _: ai_store.refund_credit("u", "one-key", "refund-key"), 8))
     assert ai_store.get_balance("u") == 60
 
 
@@ -53,6 +53,54 @@ def test_expired_credits_are_not_counted():
     ai_store.mark_order_paid_and_grant_credits("c", validity_months=-1)
     assert ai_store.get_balance("u") == 0
     assert ai_store.deduct_credit("u", "ref", "key") is False
+
+
+def set_expiry(order, expires_at):
+    with db.connect() as conn:
+        conn.execute("UPDATE credit_ledger SET expires_at = ? WHERE ref_id = ?", (expires_at, order))
+
+
+def test_spent_credits_do_not_come_back_when_the_first_purchase_expires(monkeypatch):
+    grant("u", credits=3, order="a")
+    set_expiry("a", "2027-01-01T00:00:00+00:00")
+    grant("u", credits=3, order="b")
+    set_expiry("b", "2027-07-01T00:00:00+00:00")
+    monkeypatch.setattr(ai_store, "_now_iso", lambda: "2026-12-20T00:00:00+00:00")
+    assert all(ai_store.deduct_credit("u", "ref", f"key-{i}") for i in range(5))
+    assert ai_store.get_balance("u") == 1
+    monkeypatch.setattr(ai_store, "_now_iso", lambda: "2027-01-02T00:00:00+00:00")
+    assert ai_store.get_balance("u") == 1
+
+
+def test_credits_without_expiry_are_used_last(monkeypatch):
+    grant("u", credits=1, order="a")
+    set_expiry("a", None)
+    grant("u", credits=1, order="b")
+    assert ai_store.deduct_credit("u", "ref", "key-1")
+    assert ai_store.recent_credit_ledger("u")[0]["expires_at"] is not None
+    assert ai_store.deduct_credit("u", "ref", "key-2")
+    assert ai_store.recent_credit_ledger("u")[0]["expires_at"] is None
+    assert ai_store.get_balance("u") == 0
+
+
+def test_refund_goes_back_to_the_purchase_it_came_from():
+    """Both requests share a ref_id, as two requests for the same chart do."""
+    grant("u", credits=1, order="a")
+    set_expiry("a", "2090-01-01T00:00:00+00:00")
+    grant("u", credits=1, order="b")
+    set_expiry("b", "2091-01-01T00:00:00+00:00")
+    ai_store.deduct_credit("u", "ref", "key-1")
+    ai_store.deduct_credit("u", "ref", "key-2")
+    assert ai_store.refund_credit("u", "key-1", "refund-1")
+    assert ai_store.recent_credit_ledger("u")[0]["expires_at"].startswith("2090")
+
+
+def test_nothing_is_refunded_without_a_deduction():
+    grant("u")
+    assert ai_store.refund_credit("u", "never-charged", "refund") is False
+    ai_store.deduct_credit("u", "ref", "key-1")
+    assert ai_store.refund_credit("someone-else", "key-1", "refund") is False
+    assert (ai_store.get_balance("u"), ai_store.get_balance("someone-else")) == (59, 0)
 
 
 def test_integrity_report():
@@ -98,6 +146,21 @@ def test_live_key_cannot_sell_credits_kept_in_sqlite(client, omise, monkeypatch,
     monkeypatch.setenv("OMISE_SECRET_KEY", key)
     assert client.post("/api/billing/create-promptpay", json={"client_id": "buyer"}).status_code == 503
     assert omise.requests == []
+
+
+@pytest.mark.sqlite
+def test_lost_database_url_is_noticed_when_the_key_is_live(client, omise, webhook, llm, explain, monkeypatch):
+    """Otherwise Omise gets a 200 for an order nobody can find, and stops telling us about the payment."""
+    order = client.post("/api/billing/create-promptpay", json={"client_id": "user-1"}).json()
+    omise.pay(order["charge_id"])
+    monkeypatch.setenv("OMISE_SECRET_KEY", LIVE_KEYS[0])
+    assert webhook(order["charge_id"]).status_code == 503
+    assert client.get("/ready").status_code == 503
+    assert client.get("/api/billing/balance?client_id=user-1").status_code == 503
+    assert explain().status_code == 503
+    assert llm.prompts == []
+    monkeypatch.setenv("OMISE_SECRET_KEY", "skey_test_again")
+    assert ai_store.get_balance("user-1") == 0
 
 
 @pytest.mark.postgres

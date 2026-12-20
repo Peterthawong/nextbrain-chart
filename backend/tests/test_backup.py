@@ -30,6 +30,12 @@ def target():
         conn.execute("DROP DATABASE IF EXISTS restored_test WITH (FORCE)")
 
 
+def count_tables(url):
+    import psycopg
+    with psycopg.connect(url) as conn:
+        return conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").fetchone()[0]
+
+
 @pytest.fixture
 def backup(tmp_path, buy):
     buy("user-1")
@@ -74,8 +80,15 @@ def test_damaged_backup_restores_nothing(backup, target):
     file, key = backup
     file.write_bytes(file.read_bytes()[:-20])
     assert run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=target).returncode != 0
-    report = run(sys.executable, SCRIPTS / "db_report.py", DATABASE_URL=target)
-    assert '"orders": 0' in report.stdout
+    assert count_tables(target) == 0
+
+
+def test_report_changes_nothing(target):
+    """Creating tables here would make restore_db.sh refuse the database."""
+    res = run(sys.executable, SCRIPTS / "db_report.py", DATABASE_URL=target)
+    assert res.returncode != 0
+    assert "Traceback" not in res.stderr
+    assert count_tables(target) == 0
 
 
 def test_failed_backup_leaves_no_file(tmp_path):

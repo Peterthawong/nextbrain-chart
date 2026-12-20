@@ -1,5 +1,6 @@
 """Who pays for an explanation, and when the charge is given back."""
 import ai_store
+import db
 import pytest
 from fastapi import HTTPException
 
@@ -72,6 +73,7 @@ def test_cancelled_request_returns_the_credit(monkeypatch, engine_result, buy):
             await asyncio.gather(job, return_exceptions=True)
 
     asyncio.run(run())
+    db.drain()
     assert ai_store.get_balance("user-1") == 60
 
 

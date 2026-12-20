@@ -5,6 +5,7 @@ DATABASE_URL empty  -> a SQLite file, for development and tests.
 
 A DATABASE_URL that does not work is an error. It never falls back to SQLite:
 credits written to a file on the server would disappear at the next deploy.
+For the same reason SQLite is refused while a live Omise key is configured.
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -141,6 +142,12 @@ def is_postgres() -> bool:
     return bool(database_url())
 
 
+def _live_payments() -> bool:
+    """Only a key Omise marks as test is not live, so an unknown key counts as live."""
+    key = (os.getenv("OMISE_SECRET_KEY") or "").strip()
+    return bool(key) and not key.startswith("skey_test_")
+
+
 def get_db_path() -> Path:
     raw = (os.getenv("AI_DB_PATH") or "").strip()
     return Path(raw) if raw else DEFAULT_DB_PATH
@@ -245,7 +252,7 @@ def _migrate(raw: Any) -> None:
 
 
 @contextmanager
-def _postgres(url: str) -> Iterator[Connection]:
+def _postgres(url: str, migrate: bool) -> Iterator[Connection]:
     global _migrated_url
     import psycopg
 
@@ -254,7 +261,7 @@ def _postgres(url: str) -> Iterator[Connection]:
     try:
         # The pool commits when the block ends and rolls back when it raises.
         with _get_pool(url).connection() as raw:
-            if _migrated_url != url:
+            if migrate and _migrated_url != url:
                 _migrate(raw)
                 raw.commit()
                 _migrated_url = url
@@ -263,14 +270,20 @@ def _postgres(url: str) -> Iterator[Connection]:
         raise StoreError(f"PostgreSQL: {type(exc).__name__}") from exc
 
 
-def connect() -> Any:
+def connect(migrate: bool = True) -> Any:
+    """migrate=False never creates or changes PostgreSQL tables."""
     url = database_url()
-    return _postgres(url) if url else _sqlite()
+    if url:
+        return _postgres(url, migrate)
+    if _live_payments():
+        raise StoreError("DATABASE_URL is missing while a live Omise key is configured")
+    return _sqlite()
 
 
 def close() -> None:
-    """Close pooled connections (server shutdown, and tests that restart the database)."""
+    """Finish what was asked for, such as refunds, then close the pooled connections."""
     global _pool, _pool_url, _migrated_url
+    drain()
     with _setup_lock:
         if _pool is not None:
             _pool.close()
@@ -281,10 +294,18 @@ def close() -> None:
 
 # A slow database must only slow down the requests that need it, so no query runs on the event loop.
 _threads = ThreadPoolExecutor(max_workers=POOL_SIZE * 2, thread_name_prefix="db")
+_pending: set[Future] = set()
 
 
 def submit(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
-    return _threads.submit(partial(fn, *args, **kwargs))
+    job = _threads.submit(partial(fn, *args, **kwargs))
+    _pending.add(job)
+    job.add_done_callback(_pending.discard)
+    return job
+
+
+def drain() -> None:
+    wait(list(_pending), timeout=TIMEOUT_SECONDS * 4)
 
 
 async def run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

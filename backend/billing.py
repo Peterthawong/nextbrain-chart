@@ -75,14 +75,6 @@ def checkout_enabled() -> bool:
     return _env("BILLING_CHECKOUT_ENABLED").lower() == "true"
 
 
-def money_is_safe_here() -> bool:
-    """Real payments need PostgreSQL: a SQLite file on the server is lost at the next deploy.
-
-    Only a key Omise marks as test may be used without it, so an unknown key counts as real.
-    """
-    return db.is_postgres() or omise_config()["secret_key"].startswith("skey_test_")
-
-
 def admin_user_ids() -> set[str]:
     """Comma-separated owner/family user_ids from env ADMIN_USER_IDS (bypass AI deductions)."""
     raw = _env("ADMIN_USER_IDS")
@@ -227,9 +219,6 @@ async def create_promptpay_order(user_id: str) -> dict[str, Any]:
         )
     if not user_id:
         raise BillingError("ไม่พบรหัสผู้ใช้สำหรับการเติมเครดิต")
-    if not money_is_safe_here():
-        log.error("Checkout refused: a live Omise key needs DATABASE_URL")
-        raise BillingNotConfiguredError("ระบบเติมเครดิตยังไม่พร้อมให้บริการ")
     await db.run(ai_store.ping)  # no QR code if the order cannot be stored
 
     # Omise amount is in the smallest currency unit (satang): 99 THB = 9900.
@@ -386,7 +375,7 @@ async def process_omise_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         charge_amount = -1
     expected_amount = int(order.get("amount_thb") or PLAN_AMOUNT_THB) * 100
     charge_currency = str(charge.get("currency") or "").upper()
-    if charge_amount != expected_amount or (charge_currency and charge_currency != "THB"):
+    if charge_amount != expected_amount or charge_currency != "THB":
         return {
             "received": True,
             "paid": True,

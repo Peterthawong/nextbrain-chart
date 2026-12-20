@@ -221,44 +221,38 @@ def deduct_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> boo
             conn.rollback()
             return existing["user_id"] == user_id and int(existing["delta"]) < 0
 
-        row = conn.execute(
+        # A deduction and its refund carry the expiry of the purchase they belong to, so the sum per
+        # expiry is what is left of that purchase. Use the one that expires first.
+        lot = conn.execute(
             """
-            SELECT COALESCE(SUM(delta), 0) AS balance
+            SELECT expires_at
             FROM credit_ledger
             WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)
+            GROUP BY expires_at
+            HAVING SUM(delta) > 0
+            ORDER BY (expires_at IS NULL), expires_at
+            LIMIT 1
             """,
             (user_id, now_iso),
         ).fetchone()
-        if int(row["balance"] or 0) < 1:
+        if not lot:
             conn.rollback()
             return False
-
-        # Align the debit's expiry with the earliest-expiring active credit lot so expired
-        # purchases do not leave dangling negative entries against a future purchase.
-        expiry_row = conn.execute(
-            """
-            SELECT MIN(expires_at) AS expires_at
-            FROM credit_ledger
-            WHERE user_id = ? AND delta > 0 AND expires_at IS NOT NULL AND expires_at > ?
-            """,
-            (user_id, now_iso),
-        ).fetchone()
-        expires_at = expiry_row["expires_at"] if expiry_row else None
         conn.execute(
             """
             INSERT INTO credit_ledger (
                 user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
             ) VALUES (?, -1, 'ai_explain', ?, ?, ?, ?)
             """,
-            (user_id, ref_id, idempotency_key, expires_at, time.time()),
+            (user_id, ref_id, idempotency_key, lot["expires_at"], time.time()),
         )
         conn.commit()
         return True
 
 
-def refund_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> bool:
-    """Refund 1 credit after an LLM failure (idempotent)."""
-    if not user_id or not idempotency_key:
+def refund_credit(user_id: str, debit_key: str, idempotency_key: str) -> bool:
+    """Undo the deduction made with debit_key (idempotent). False when there is no such deduction."""
+    if not user_id or not debit_key or not idempotency_key:
         return False
     with db.connect() as conn:
         conn.begin_exclusive(f"credits:{user_id}")
@@ -270,22 +264,20 @@ def refund_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> boo
             conn.rollback()
             return existing["user_id"] == user_id and int(existing["delta"]) > 0
 
-        orig = conn.execute(
-            """
-            SELECT expires_at FROM credit_ledger
-            WHERE user_id = ? AND ref_id = ? AND delta < 0
-            ORDER BY id DESC LIMIT 1
-            """,
-            (user_id, ref_id),
+        debit = conn.execute(
+            "SELECT ref_id, expires_at FROM credit_ledger WHERE idempotency_key = ? AND user_id = ? AND delta < 0",
+            (debit_key, user_id),
         ).fetchone()
-        expires_at = orig["expires_at"] if orig else None
+        if not debit:
+            conn.rollback()
+            return False
         conn.execute(
             """
             INSERT INTO credit_ledger (
                 user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
             ) VALUES (?, 1, 'refund_error', ?, ?, ?, ?)
             """,
-            (user_id, ref_id, idempotency_key, expires_at, time.time()),
+            (user_id, debit["ref_id"], idempotency_key, debit["expires_at"], time.time()),
         )
         conn.commit()
         return True
@@ -351,7 +343,7 @@ def recent_credit_ledger(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
 
 
 def integrity_report() -> dict[str, int]:
-    """Totals to compare before and after a restore. The last three must always be 0."""
+    """Totals to compare before and after a restore. The last three must always be 0. Changes nothing."""
     queries = {
         "orders": "SELECT COUNT(*) AS n FROM payment_orders",
         "paid_orders": "SELECT COUNT(*) AS n FROM payment_orders WHERE status = 'paid'",
@@ -371,5 +363,5 @@ def integrity_report() -> dict[str, int]:
             SELECT COUNT(*) AS n FROM (
                 SELECT user_id FROM credit_ledger GROUP BY user_id HAVING SUM(delta) < 0) AS negative""",
     }
-    with db.connect() as conn:
+    with db.connect(migrate=False) as conn:
         return {name: int(conn.execute(sql).fetchone()["n"]) for name, sql in queries.items()}

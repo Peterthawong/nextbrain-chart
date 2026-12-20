@@ -15,7 +15,7 @@ import os
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -903,30 +903,35 @@ async def _balance_or_none(user_id: str) -> int | None:
         return None
 
 
-def _give_back(source: str, *, user_key: str, billing_user_id: str, credit_ref: str, request_id: str) -> None:
+def _refund(user_id: str, request_id: str) -> None:
+    """Undo the deduction of this request, if there was one."""
+    try:
+        ai_store.refund_credit(user_id, f"ai_explain:{request_id}", f"refund_error:{request_id}")
+    except Exception:  # noqa: BLE001
+        log.critical("Credit refund failed: user=%s request=%s", user_id, request_id, exc_info=True)
+
+
+def _give_back(source: str, *, user_key: str, billing_user_id: str, request_id: str) -> None:
     if source == "free_quota":
         _quota_refund(user_key)
     elif source == "credit":
-        try:
-            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
-        except Exception:  # noqa: BLE001
-            log.critical("Credit refund failed: user=%s request=%s ref=%s",
-                         billing_user_id, request_id, credit_ref, exc_info=True)
+        _refund(billing_user_id, request_id)
 
 
 async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool:
     job = db.submit(ai_store.deduct_credit, user_id, credit_ref, f"ai_explain:{request_id}")
+
+    def undo() -> None:
+        wait([job])
+        _refund(user_id, request_id)
+
     try:
         return await asyncio.shield(asyncio.wrap_future(job))
-    except asyncio.CancelledError:
-        # The deduction finishes in its thread regardless, so wait for it and undo it.
-        # No await here: a cancelled request may not be allowed to wait for anything.
-        try:
-            charged = job.result()
-        except Exception:  # noqa: BLE001 - nothing was committed
-            charged = False
-        if charged:
-            _give_back("credit", user_key="", billing_user_id=user_id, credit_ref=credit_ref, request_id=request_id)
+    except (asyncio.CancelledError, db.StoreError):
+        # Cancelled: the deduction still finishes in its thread. Database error: it may have been
+        # saved just before the connection broke. Either way this request gives no answer, so undo it.
+        # Not awaited: a cancelled request may not wait, and nobody else should have to.
+        db.submit(undo)
         raise
 
 
@@ -1025,7 +1030,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         "last_candle_timestamp": last_ts,
     }
     give_back = partial(_give_back, charged_source, user_key=user_key, billing_user_id=billing_user_id,
-                        credit_ref=credit_ref, request_id=request_id)
+                        request_id=request_id)
     try:
         raw_text, usage = await _call_free_llm(
             system_prompt,
@@ -1034,7 +1039,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         )
         parsed = _parse_explain_response(raw_text)
     except asyncio.CancelledError:
-        give_back()  # no await: a cancelled request may not be allowed to wait
+        db.submit(give_back)  # not awaited: a cancelled request may not wait
         raise
     except HTTPException:
         await db.run(give_back)

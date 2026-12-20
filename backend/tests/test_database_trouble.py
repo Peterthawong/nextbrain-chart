@@ -144,10 +144,60 @@ def test_request_cancelled_during_the_deduction_keeps_the_credit(monkeypatch, en
             while not entered.is_set():
                 await asyncio.sleep(0.01)
             job.cancel()
-            threading.Timer(0.1, release.set).start()
             await asyncio.gather(job, return_exceptions=True)
+            assert not release.is_set()  # the cancelled request did not hold up the server
+            assert (await c.get("/health")).status_code == 200
+            release.set()
 
     asyncio.run(run())
+    store.drain()
     assert [row["reason"] for row in ai_store.recent_credit_ledger("user-1")] == ["refund_error", "ai_explain", "purchase"]
     assert ai_store.get_balance("user-1") == 60
     assert llm.prompts == []
+
+
+@pytest.mark.parametrize("saved", [True, False], ids=["saved", "not saved"])
+def test_connection_lost_while_saving_the_deduction(monkeypatch, explain, buy, llm, saved):
+    """The server cannot tell which of the two happened. The customer must have 60 either way."""
+    buy("user-1")
+    deduct = ai_store.deduct_credit
+
+    def lose_connection(*args):
+        if saved:
+            deduct(*args)
+        raise store.StoreError("connection lost")
+
+    monkeypatch.setattr(ai_store, "deduct_credit", lose_connection)
+    assert explain().status_code == 503
+    store.drain()
+    assert ai_store.get_balance("user-1") == 60
+    assert llm.prompts == []
+
+
+def test_cancelled_refund_does_not_hold_up_the_server(monkeypatch, engine_result, buy):
+    buy("user-1")
+    release, refund = threading.Event(), ai_store.refund_credit
+    monkeypatch.setattr(ai_store, "refund_credit", lambda *args: release.wait(10) and refund(*args))
+
+    async def run():
+        started = asyncio.Event()
+
+        async def never_answers(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(main, "_call_free_llm", never_answers)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as c:
+            job = asyncio.create_task(c.post("/api/ai/analyze", json={
+                "symbol": "X", "timeframe": "15", "structure": engine_result, "client_id": "user-1"}))
+            await started.wait()
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            assert (await c.get("/health")).status_code == 200
+            release.set()
+
+    began = time.perf_counter()
+    asyncio.run(run())
+    assert time.perf_counter() - began < 5
+    store.drain()
+    assert ai_store.get_balance("user-1") == 60
