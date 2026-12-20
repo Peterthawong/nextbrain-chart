@@ -6,6 +6,8 @@
  */
 import { getCandles, addZone, clearAiDrawings, refuseDuringReplay, AI_ZONE_TYPES } from './aiTools.js';
 import { analyzeSmc, explainStructureFree } from './freeQuota.js';
+import { closedCandles } from './localAlerts.js';
+import { analyzeCandles } from './smcEngine.js';
 
 const fmtTf = (tf) => {
   const s = String(tf ?? '');
@@ -19,7 +21,7 @@ const fmtPrice = (v) => {
   return abs >= 1 ? v.toLocaleString('en-US', { maximumFractionDigits: abs >= 100 ? 2 : 4 }) : v.toPrecision(5);
 };
 
-/** Step 1: compute deterministic structure on backend and draw zones on @luxalgo/vela. */
+/** Step 1: compute the structure (on the backend, or `inBrowser` from closed candles) and draw the zones on the chart. */
 export async function runStructureAnalysis({
   chartInfo,
   mode = 'smc',
@@ -27,6 +29,7 @@ export async function runStructureAnalysis({
   previousDrawingIds = [],
   onStage,
   signal,
+  inBrowser = false,
 }) {
   refuseDuringReplay();
   const startedAt = performance.now();
@@ -39,7 +42,9 @@ export async function runStructureAnalysis({
   if (!candles.length) throw new Error(`ไม่พบข้อมูลแท่งเทียน ${fmtTf(timeframe)}`);
 
   onStage?.('engine', `SMC Engine กำลังคำนวณโครงสร้าง ${modeLabel}...`);
-  const data = await analyzeSmc({ symbol, timeframe, mode, candles, lookback, signal });
+  const data = inBrowser
+    ? analyzeCandles(closedCandles(candles, timeframe), { mode, timeframe, lookback })
+    : await analyzeSmc({ symbol, timeframe, mode, candles, lookback, signal });
   refuseDuringReplay(); // one may have started while the engine was working
 
   const drawings = Array.isArray(data.drawings) ? data.drawings : [];
