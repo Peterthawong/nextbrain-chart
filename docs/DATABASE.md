@@ -27,7 +27,7 @@ TEST_DATABASE_URL=postgresql://postgres:...@localhost:5432/nextbrain_test python
 
 ## สำรอง
 
-เครื่องที่รันต้องมี `age` และ `pg_dump` ที่เวอร์ชันหลักไม่เก่ากว่า server
+เครื่องที่รันต้องมี `age`, `psql`, `pg_dump` และ `pg_restore` เวอร์ชันหลักเดียวกับ server (เช่น 16 กับ 16) ถ้าไม่ตรง script จะหยุดและบอกเวอร์ชันที่ต้องใช้
 
 1. สร้าง key ครั้งแรกครั้งเดียวบนเครื่องของเจ้าของระบบ: `age-keygen -o nextbrain-backup.key`
 2. เก็บไฟล์ `.key` ไว้นอก server อย่างน้อยสองที่ ห้ามใส่ใน Git ถ้าหาย จะเปิดไฟล์สำรองไม่ได้เลย

@@ -83,3 +83,20 @@ def test_failed_backup_leaves_no_file(tmp_path):
               BACKUP_AGE_RECIPIENT="age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p")
     assert res.returncode != 0
     assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.parametrize("tool", ["pg_dump", "pg_restore"])
+def test_other_tool_version_is_refused(backup, target, tmp_path, tool):
+    """A newer pg_restore fails half way; say so before starting."""
+    file, key = backup
+    fake = tmp_path / "bin" / tool
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho '{tool} (PostgreSQL) 99.1'\n")
+    fake.chmod(0o755)
+    path = {"PATH": f"{fake.parent}:{os.environ['PATH']}"}
+    if tool == "pg_dump":
+        res = run(SCRIPTS / "backup_db.sh", tmp_path / "other", BACKUP_AGE_RECIPIENT="age1unused", **path)
+    else:
+        res = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=target, **path)
+    assert res.returncode != 0
+    assert "version 99" in res.stderr

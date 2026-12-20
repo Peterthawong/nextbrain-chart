@@ -38,7 +38,8 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
-      - run: sudo apt-get update -q && sudo apt-get install -y -q age postgresql-client
+      - run: sudo apt-get update -q && sudo apt-get install -y -q age postgresql-client-16
+      - run: echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"  # same version as the server above
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
 

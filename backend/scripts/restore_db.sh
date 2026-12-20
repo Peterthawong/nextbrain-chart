@@ -12,6 +12,8 @@ umask 077
 plain="$(mktemp)"
 trap 'rm -f "$plain"' EXIT
 
+"$(dirname "$0")/check_pg_version.sh" pg_restore "$TARGET_DATABASE_URL"
+
 # Decrypt completely first: a damaged or cut-off file must fail before the database is touched.
 age --decrypt --identity "$key" --output "$plain" "$file"
 
