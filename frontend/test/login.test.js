@@ -83,6 +83,10 @@ describe('sign-in with Google', () => {
     await comeBack((p) => { p.delete('code'); p.set('error', 'access_denied'); return p; });
     expect(await finishGoogleLogin({ fetchImpl: reply(200, account()), win })).toEqual({ cancelled: true });
 
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await comeBack((p) => { p.delete('code'); p.set('error', 'invalid_request'); return p; });
+    expect((await finishGoogleLogin({ fetchImpl: reply(200, account()), win })).error).toBeTruthy();
+
     await comeBack();
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
     expect((await finishGoogleLogin({ fetchImpl: reply(200, account()), win })).error).toBeTruthy();
@@ -142,7 +146,8 @@ describe('session', () => {
     stop();
     expect(err.message).toBe('กรุณาเข้าสู่ระบบอีกครั้ง');
     expect(getSession()).toBeNull();
-    expect(changes).toHaveBeenCalledWith(null);
+    expect(err.code).toBe('session_expired');
+    expect(changes).toHaveBeenCalledWith(null, { expired: true });
   });
 
   it('survives a late refusal of an older token', async () => {
@@ -152,10 +157,27 @@ describe('session', () => {
     expect(getSession().token).toBe('new');
   });
 
-  it('is not used after it expires or when the stored value is damaged', () => {
-    saveSession({ ...account(), expires_at: Date.now() / 1000 - 1 });
-    expect(getSession()).toBeNull();
+  it('is still sent when this clock says it has expired, so the server can say so', async () => {
+    saveSession({ ...account(), expires_at: 1 });
+    const fetchImpl = reply(401, {});
+    const changes = vi.fn();
+    const stop = onSessionChange(changes);
+    await fetchFreeQuota({ fetchImpl });
+    stop();
+    expect(authorization(fetchImpl)).toBe('Bearer token-1');
+    expect(changes).toHaveBeenCalledWith(null, { expired: true });
+  });
+
+  it('is not replaced by an older one when storage is full', () => {
+    saveSession(account('old'));
+    localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    saveSession(account('new'));
+    expect(getSession().token).toBe('new');
     clearSession();
+    expect(getSession()).toBeNull();
+  });
+
+  it('is not used when the stored value is damaged', () => {
     localStorage.setItem(SESSION_KEY, '{"token":');
     expect(getSession()).toBeNull();
   });
@@ -172,8 +194,12 @@ describe('session', () => {
   it('is removed here and on the server when signing out', async () => {
     saveSession(account());
     const fetchImpl = vi.fn(async () => { throw new TypeError('network'); });
-    await logout({ fetchImpl });
+    expect(await logout({ fetchImpl })).toBe(false); // the customer is told
     expect(authorization(fetchImpl)).toBe('Bearer token-1');
     expect(getSession()).toBeNull();
+    saveSession(account());
+    expect(await logout({ fetchImpl: reply(503, {}) })).toBe(false);
+    saveSession(account());
+    expect(await logout({ fetchImpl: reply(200, {}) })).toBe(true);
   });
 });

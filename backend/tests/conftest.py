@@ -123,6 +123,9 @@ def balance(name):
 
 @pytest.fixture(autouse=True)
 def isolated_env(database, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-id")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "google-client-secret")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", "https://chart.example.test/")
     monkeypatch.setenv("OMISE_SECRET_KEY", "skey_test_fake_key_for_tests")
     monkeypatch.setenv("OMISE_API_BASE", "http://127.0.0.1:1")  # a test without the fake must not reach Omise
     monkeypatch.setenv("OMISE_WEBHOOK_SECRET", base64.b64encode(WEBHOOK_SECRET).decode())
@@ -130,8 +133,7 @@ def isolated_env(database, monkeypatch):
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "true")
     # A developer's backend/.env must not change the result.
     for name in ("ADMIN_USER_IDS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_ENABLED", "FREE_AI_PROVIDER",
-                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED",
-                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"):
+                 "AI_PROVIDER", "CTRADER_ENABLED", "API_DOCS_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     main._quota_usage.clear()
     _tokens.clear()

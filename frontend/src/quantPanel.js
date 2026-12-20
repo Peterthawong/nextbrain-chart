@@ -326,13 +326,19 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     accountBtn.textContent = user ? 'ออกจากระบบ' : 'เข้าสู่ระบบ';
     accountRow.classList.toggle('show', Boolean(user) || loginAvailable);
   };
-  accountBtn.onclick = () => { if (getSession()) void logout(); else openLoginModal(); };
-  const stopSessionUpdates = onSessionChange(() => {
+  accountBtn.onclick = async () => {
+    if (!getSession()) { openLoginModal(); return; }
+    if (!await logout()) {
+      addMessage('error', 'ออกจากระบบในเครื่องนี้แล้ว แต่ติดต่อเซิร์ฟเวอร์ไม่ได้ การเข้าสู่ระบบเดิมจะหมดอายุเองภายใน 30 วัน หากกังวลว่ามีคนอื่นใช้บัญชี แจ้ง contact@nextbrainth.com', 'บัญชี');
+    }
+  };
+  const stopSessionUpdates = onSessionChange((_session, { expired }) => {
     creditIsAdmin = false;
     creditBalance = 0;
     syncCreditUI();
     syncAccountUI();
     if (!getSession()) { try { topUpModal?.close(); } catch { /* ignore */ } }
+    if (expired) addMessage('error', 'การเข้าสู่ระบบหมดอายุแล้ว กรุณาเข้าสู่ระบบอีกครั้งเพื่อใช้เครดิต', 'บัญชี');
     void refreshCreditBalance();
     if (!hasKey()) void refreshQuota();
   });
@@ -837,7 +843,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
         }
         void refreshCreditBalance();
         const message = err?.code === 'quota_exhausted' ? QUOTA_EXHAUSTED_MESSAGE : (err?.message || String(err));
-        addMessage('error', message, 'AI อธิบายไม่สำเร็จ');
+        if (err?.code !== 'session_expired') addMessage('error', message, 'AI อธิบายไม่สำเร็จ'); // already told above
       }
     } finally {
       abortCtrl = null;

@@ -68,6 +68,10 @@ export function createUserIdRow({ label = 'รหัสผู้ใช้ (user_
     }, 1600);
   };
   row.append(text, code, btn);
-  onSessionChange(() => { code.textContent = currentId(); code.title = currentId(); });
+  const stop = onSessionChange(() => {
+    if (!row.isConnected) { stop(); return; } // its window was closed
+    code.textContent = currentId();
+    code.title = currentId();
+  });
   return row;
 }

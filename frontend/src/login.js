@@ -61,11 +61,16 @@ export async function finishGoogleLogin({ fetchImpl = fetch, win = window } = {}
 
   const code = url.searchParams.get('code');
   try { sessionStorage.removeItem(PENDING_KEY); } catch { /* storage blocked */ }
+  const refused = url.searchParams.get('error');
   for (const name of RETURN_PARAMS) url.searchParams.delete(name);
   win.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
 
-  if (!code) return { cancelled: true };
-  if (Date.now() - pending.at > PENDING_MS) return { error: FAILED };
+  if (refused === 'access_denied') return { cancelled: true };
+  if (!code) {
+    console.error('[login] Google refused the request:', refused); // wrong settings, not the visitor
+    return { error: FAILED };
+  }
+  if (!(Date.now() - pending.at <= PENDING_MS)) return { error: FAILED };
   try {
     const res = await fetchImpl(`${getBackendUrl()}/api/auth/google`, {
       method: 'POST',
@@ -83,12 +88,12 @@ export async function finishGoogleLogin({ fetchImpl = fetch, win = window } = {}
   }
 }
 
-/** Signs out here even if the server cannot be reached. */
+/** Always signs out on this device. Resolves to false when the server could not confirm that it ended the session. */
 export async function logout({ fetchImpl = fetch } = {}) {
-  if (!getSession()) return;
+  if (!getSession()) return true;
   const request = sessionFetch(`${getBackendUrl()}/api/auth/logout`, { method: 'POST' }, fetchImpl);
   clearSession();
-  try { await request; } catch { /* the session expires on its own */ }
+  try { return (await request).ok; } catch { return false; }
 }
 
 const CSS = `
@@ -126,7 +131,7 @@ export function openLoginModal({ reason = 'เข้าสู่ระบบเ�
     make('h3', { textContent: 'เข้าสู่ระบบ' }),
     make('p', { textContent: reason }),
     error, signIn, cancel,
-    make('small', {}, 'เราเก็บเฉพาะอีเมลและรหัสบัญชีที่ Google ส่งให้ ไม่เห็นรหัสผ่านของคุณ ',
+    make('small', {}, 'จาก Google เราเก็บเฉพาะอีเมลและรหัสบัญชี และไม่เห็นรหัสผ่านของคุณ ',
       make('a', { href: '/privacy', target: '_blank', rel: 'noopener', textContent: 'นโยบายความเป็นส่วนตัว' })),
   );
   const overlay = make('div', { className: 'nbc-login-overlay' }, box);

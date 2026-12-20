@@ -914,7 +914,9 @@ async def _balance_or_none(user_id: str) -> int | None:
 def _refund(user_id: str, request_id: str) -> None:
     """Undo the deduction of this request, if there was one."""
     try:
-        ai_store.refund_credit(user_id, f"ai_explain:{request_id}", f"refund_error:{request_id}")
+        if not ai_store.refund_credit(user_id, f"ai_explain:{request_id}", f"refund_error:{request_id}"):
+            # Normal when the deduction was never saved. After a broken connection it may still appear.
+            log.warning("No deduction to refund: user=%s request=%s", user_id, request_id)
     except Exception:  # noqa: BLE001
         log.critical("Credit refund failed: user=%s request=%s", user_id, request_id, exc_info=True)
 
@@ -930,7 +932,7 @@ async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool
     job = db.submit(ai_store.deduct_credit, user_id, credit_ref, f"ai_explain:{request_id}")
 
     def undo() -> None:
-        wait([job])
+        wait([job])  # never in the queue behind us: jobs start in the order they were submitted
         _refund(user_id, request_id)
 
     try:

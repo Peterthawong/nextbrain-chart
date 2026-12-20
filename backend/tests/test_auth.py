@@ -34,9 +34,6 @@ class FakeGoogle:
 
 @pytest.fixture
 def google(monkeypatch):
-    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-id")
-    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "google-client-secret")
-    monkeypatch.setenv("GOOGLE_REDIRECT_URI", "https://chart.example.test/")
     fake = FakeGoogle()
     monkeypatch.setattr(auth, "_google_token", fake.token)
     return fake
@@ -127,6 +124,15 @@ def test_sign_in_is_off_until_fully_configured(client, google, sign_in, monkeypa
     assert client.get("/api/auth/config").json() == {"google": None}
     assert sign_in().status_code == 503
     assert google.forms == []
+
+
+def test_switching_sign_in_off_stops_sales_but_not_paid_credits(client, omise, buy, explain, llm, monkeypatch):
+    buy("user-1")
+    sold = len(omise.requests)
+    monkeypatch.delenv("GOOGLE_CLIENT_ID")
+    assert client.post("/api/billing/create-promptpay", headers=signed_in("user-1")).status_code == 503
+    assert len(omise.requests) == sold
+    assert explain("user-1").json()["charged_source"] == "credit"
 
 
 # --- Sessions ---

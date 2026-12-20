@@ -213,3 +213,39 @@ def test_cancelled_refund_does_not_hold_up_the_server(monkeypatch, engine_result
     assert time.perf_counter() - began < 5
     store.drain()
     assert balance("user-1") == 60
+
+
+def test_many_cancelled_requests_cannot_block_the_database_threads(monkeypatch, engine_result, buy, llm):
+    """Undoing waits for its own deduction in the same small pool, so it must never wait for one still in the queue."""
+    buy("user-1")
+    count = store.POOL_SIZE * 2 * 4
+    release, deduct = threading.Event(), ai_store.deduct_credit
+    monkeypatch.setattr(ai_store, "deduct_credit", lambda *args: release.wait(10) and deduct(*args))
+
+    async def run():
+        jobs = [asyncio.create_task(main._deduct_credit(uid("user-1"), "ref", f"request-{i}")) for i in range(count)]
+        await asyncio.sleep(0.1)
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        release.set()
+        await asyncio.wait_for(store.run(ai_store.ping), 20)
+
+    asyncio.run(run())
+    store.drain()
+    assert not store._pending
+    assert balance("user-1") == 60
+    assert len(ai_store.recent_credit_ledger(uid("user-1"), limit=500)) == 1 + 2 * count
+
+
+def test_deduction_that_cannot_be_confirmed_is_logged_for_follow_up(monkeypatch, explain, buy, caplog):
+    """The connection broke and no deduction is visible yet. It may still appear."""
+    buy("user-1")
+
+    def lose_connection(*args):
+        raise store.StoreError("connection lost")
+
+    monkeypatch.setattr(ai_store, "deduct_credit", lose_connection)
+    assert explain("user-1").status_code == 503
+    store.drain()
+    assert [r for r in caplog.records if r.levelname == "WARNING" and uid("user-1") in r.getMessage()]

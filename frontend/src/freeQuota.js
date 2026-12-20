@@ -54,6 +54,7 @@ function errorFromResponse(status, payload) {
     : (detail?.message || payload?.message || payload?.error || `เซิร์ฟเวอร์ตอบกลับ HTTP ${status}`);
   const err = new Error(msg);
   err.status = status;
+  if (detail?.code) err.code = detail.code;
   if (status === 405) {
     err.message = 'เซิร์ฟเวอร์ปลายทางไม่รองรับคำขอนี้ (HTTP 405) — กรุณาตรวจสอบว่าได้ตั้งค่า VITE_API_BASE_URL ชี้ไปที่ Backend บน Render แล้ว';
     err.code = 'method_not_allowed';

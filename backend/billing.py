@@ -376,7 +376,7 @@ async def billing_balance(user: dict[str, Any] = Depends(auth.require_user)) -> 
 
 
 def _require_checkout() -> None:
-    if not checkout_enabled():
+    if not checkout_enabled() or auth.google_config() is None:
         raise HTTPException(status_code=503, detail="ระบบเติมเครดิตยังไม่เปิดให้บริการ")
 
 

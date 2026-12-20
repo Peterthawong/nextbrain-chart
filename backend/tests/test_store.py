@@ -84,6 +84,16 @@ def test_credits_without_expiry_are_used_last(monkeypatch):
     assert ai_store.get_balance("u") == 0
 
 
+def test_a_negative_correction_counts_against_every_purchase():
+    """For example support taking credits back by hand, without an expiry date."""
+    grant("u", credits=10)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO credit_ledger (user_id, delta, reason, idempotency_key, created_at) "
+                     "VALUES ('u', -9, 'correction', 'c', 0)")
+    assert in_parallel(lambda i: ai_store.deduct_credit("u", "ref", f"key-{i}"), 8).count(True) == 1
+    assert ai_store.integrity_report()["ledger_sum"] == 0
+
+
 def test_refund_goes_back_to_the_purchase_it_came_from():
     """Both requests share a ref_id, as two requests for the same chart do."""
     grant("u", credits=1, order="a")
