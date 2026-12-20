@@ -27,6 +27,8 @@ log = logging.getLogger("nextbrain-credits")
 # Longer than any answer may take (main.LLM_TOTAL_SECONDS), or a running job would be given up on.
 STALE_SECONDS = 180
 
+MAX_CORRECTION = 600  # ten purchases; more is probably a typing error
+
 STARTED, RUNNING, ANSWERED, NO_CREDIT = "started", "running", "answered", "no_credit"
 
 
@@ -72,9 +74,9 @@ def start(user_id: str, cache_key: str, job_id: str, *, answer_ttl: float) -> tu
             if running["created_at"] > time.time() - STALE_SECONDS:
                 conn.rollback()
                 return RUNNING, running["id"]
-            _refund(conn, running["id"], user_id)
-        elif ai_store.cache_is_fresh(conn, cache_key, answer_ttl):
-            conn.rollback()
+            _refund(conn, running["id"], user_id)  # does nothing if the job finished since we looked
+        if ai_store.cache_is_fresh(conn, cache_key, answer_ttl):
+            conn.commit()  # keeps the refund above, if there was one
             return ANSWERED, ""
         lots = _lots(conn, user_id)
         lot = next((row for row in lots if row["remaining"] > 0), None)
@@ -137,7 +139,12 @@ def refund_stale() -> int:
                             (time.time() - STALE_SECONDS,)).fetchall()
     count = 0
     for job in jobs:
-        if refund(job["id"]):
+        try:
+            given_back = refund(job["id"])
+        except Exception:  # noqa: BLE001 - the others must not wait for this one
+            log.exception("Credit could not be given back, trying again later: user=%s job=%s", job["user_id"], job["id"])
+            continue
+        if given_back:
             count += 1
             log.warning("Credit of an unfinished answer given back: user=%s job=%s", job["user_id"], job["id"])
     return count
@@ -148,8 +155,9 @@ def adjust(user_id: str, delta: int, *, case: str, note: str, validity_months: i
 
     Returns False when this case was already done. Raises ValueError when it cannot be done as asked.
     """
-    if delta == 0:
-        raise ValueError("the change must not be 0")
+    if delta == 0 or abs(delta) > MAX_CORRECTION:
+        raise ValueError(f"the change must be between 1 and {MAX_CORRECTION}, or the same below zero")
+    case = case.upper()  # ticket-12 and TICKET-12 are the same
     if not re.fullmatch(r"[A-Za-z0-9-]{3,40}", case):
         raise ValueError("the case must be 3-40 letters, digits or dashes")
     if not note.strip():

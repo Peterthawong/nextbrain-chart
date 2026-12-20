@@ -345,6 +345,14 @@ def connect(migrate: bool = True) -> Any:
     return _sqlite()
 
 
+def require_current_schema() -> None:
+    """For scripts: raise unless the PostgreSQL schema is the one this code expects. Changes nothing."""
+    with connect(migrate=False) as conn:
+        found = conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()["version"]
+    if found != len(POSTGRES_MIGRATIONS):
+        raise StoreError(f"Database schema is version {found}, this code needs {len(POSTGRES_MIGRATIONS)}")
+
+
 def close() -> None:
     """Finish what was asked for, such as refunds, then close the pooled connections."""
     global _pool, _pool_url, _migrated_url

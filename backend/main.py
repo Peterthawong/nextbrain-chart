@@ -908,13 +908,19 @@ async def _start_job(user_id: str, cache_key: str, job_id: str) -> tuple[str, st
 
 async def _wait_for_job(job_id: str) -> None:
     """Wait until another request of the same customer has the answer to the same question."""
-    for _ in range(JOB_WAIT_SECONDS):
-        state = await db.run(credit_jobs.status, job_id)
+    deadline = time.monotonic() + JOB_WAIT_SECONDS
+    pause = 0.5
+    while time.monotonic() < deadline:
+        try:
+            state = await db.run(credit_jobs.status, job_id)
+        except db.StoreError:
+            state = "pending"  # look again: the answer may still arrive
         if state == "done":
             return
         if state != "pending":
             raise HTTPException(status_code=502, detail="ระบบ AI ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งครับ")
-        await asyncio.sleep(1)
+        await asyncio.sleep(pause)
+        pause = min(3, pause * 1.5)  # many waiting requests must not keep the database busy
     raise HTTPException(status_code=503, detail="คำถามนี้กำลังประมวลผลอยู่ กรุณารอสักครู่แล้วลองใหม่ ระบบจะไม่หักเครดิตซ้ำ")
 
 
@@ -1052,7 +1058,9 @@ async def ai_analyze(request: Request, body: AnalyzeRequest,
     }
     try:
         if charged_source == "credit":
-            await db.run(credit_jobs.finish, job_id, cache_key, payload)
+            if not await db.run(credit_jobs.finish, job_id, cache_key, payload):
+                log.warning("Answer arrived after its credit was already given back: job=%s", job_id)
+                charged_source = "refunded"
         else:
             await db.run(ai_store.cache_set, cache_key, payload)
     except Exception:  # noqa: BLE001 - give the answer anyway; an unfinished job is refunded, in the customer's favour

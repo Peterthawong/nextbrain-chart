@@ -26,7 +26,8 @@ args = parser.parse_args()
 if not db.is_postgres():
     sys.exit("DATABASE_URL is not set")
 try:
-    with db.connect(migrate=False) as conn:
+    db.require_current_schema()
+    with db.connect() as conn:
         found = conn.execute("SELECT id, email FROM users WHERE id = ? OR email = ?", (args.user, args.user)).fetchall()
     if len(found) != 1:
         sys.exit(f"{len(found)} accounts match {args.user}. Use the account id.")

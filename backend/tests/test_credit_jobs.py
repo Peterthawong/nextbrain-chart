@@ -3,6 +3,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import ai_store
@@ -66,6 +67,26 @@ def test_waiting_ends(buy, engine_result, explain, llm, monkeypatch):
     monkeypatch.setattr(credit_jobs, "start", lambda *args, **kwargs: (credit_jobs.RUNNING, "other"))
     assert explain("user-1").status_code == 503
     assert llm.prompts == []
+
+
+def test_waiting_is_measured_in_time_and_survives_a_database_hiccup(monkeypatch):
+    calls = []
+
+    def status(job_id):
+        calls.append(1)
+        if len(calls) == 1:
+            raise db.StoreError("hiccup")
+        time.sleep(0.4)  # a slow database must not make the wait longer
+        return "pending"
+
+    monkeypatch.setattr(credit_jobs, "status", status)
+    monkeypatch.setattr(main, "JOB_WAIT_SECONDS", 1.5)
+    began = time.monotonic()
+    with pytest.raises(main.HTTPException) as refused:
+        asyncio.run(main._wait_for_job("j"))
+    assert refused.value.status_code == 503
+    assert len(calls) > 1
+    assert time.monotonic() - began < 3.5
 
 
 def test_customers_do_not_wait_for_each_other(buy, slow_ai, engine_result):
@@ -154,6 +175,48 @@ def test_finish_and_refund_cannot_both_happen():
     assert ai_store.get_balance("u") == 59
 
 
+@pytest.mark.postgres
+def test_answer_that_arrives_while_its_job_is_given_up(buy, monkeypatch):
+    """Two servers: one starts the question again because the job looks dead, just as the other finishes it."""
+    buy("user-1")
+    user, real = uid("user-1"), credit_jobs._refund
+    assert credit_jobs.start(user, "q", "first", answer_ttl=900)[0] == credit_jobs.STARTED
+
+    def finished_first(*args):
+        assert credit_jobs.finish("first", "q", {"analysis": "x"})
+        return real(*args)
+
+    monkeypatch.setattr(credit_jobs, "STALE_SECONDS", 0)
+    monkeypatch.setattr(credit_jobs, "_refund", finished_first)
+    assert credit_jobs.start(user, "q", "second", answer_ttl=900)[0] == credit_jobs.ANSWERED
+    assert balance("user-1") == 59
+
+
+def test_late_answer_is_not_reported_as_charged(buy, explain, llm, monkeypatch, caplog):
+    buy("user-1")
+    real = credit_jobs.finish
+
+    def given_back_first(job_id, *args):
+        credit_jobs.refund(job_id)
+        return real(job_id, *args)
+
+    monkeypatch.setattr(credit_jobs, "finish", given_back_first)
+    res = explain("user-1").json()
+    assert (res["analysis"], res["charged_source"], res["credit_balance"]) == ("answer 1", "refunded", 60)
+    assert "already given back" in caplog.text
+
+
+def test_one_broken_job_does_not_stop_the_others(buy, monkeypatch, caplog):
+    buy("user-1")
+    with db.connect() as conn:  # a job whose deduction is missing
+        conn.execute("INSERT INTO ai_jobs (id, user_id, cache_key, status, created_at) VALUES ('broken', 'x', 'x', 'pending', 0)")
+    spend(uid("user-1"), "good")
+    monkeypatch.setattr(credit_jobs, "STALE_SECONDS", 0)
+    assert credit_jobs.refund_stale() == 1
+    assert balance("user-1") == 60
+    assert "broken" in caplog.text
+
+
 def test_stuck_provider_is_given_up_before_the_job_is(buy, explain, monkeypatch):
     buy("user-1")
 
@@ -187,6 +250,7 @@ def test_correction_counts_once(buy):
     user = uid("user-1")
     assert credit_jobs.adjust(user, 5, case="T-1", note="sorry") is True
     assert credit_jobs.adjust(user, 5, case="T-1", note="sorry") is False
+    assert credit_jobs.adjust(user, 5, case="t-1", note="sorry") is False  # the same ticket
     assert balance("user-1") == 65
     for other_user, change in ((user, 6), (user, -5), ("someone", 5)):
         with pytest.raises(ValueError):
@@ -210,7 +274,7 @@ def test_removed_credits_do_not_eat_into_the_next_purchase(buy, monkeypatch):
 
 
 @pytest.mark.parametrize("change", [
-    {"delta": 0}, {"delta": -61}, {"case": "a"}, {"case": "a%b-c"}, {"case": "a_b_c"}, {"note": " "},
+    {"delta": 0}, {"delta": -61}, {"delta": 6000}, {"case": "a"}, {"case": "a%b-c"}, {"case": "a_b_c"}, {"note": " "},
 ], ids=str)
 def test_impossible_corrections(buy, change):
     buy("user-1")
@@ -238,6 +302,21 @@ def test_correction_script(buy):
         assert bad.returncode != 0
         assert "Traceback" not in bad.stderr
     assert balance("user-1") == 50
+
+
+@pytest.mark.postgres
+def test_correction_script_never_changes_the_schema(buy):
+    buy("user-1")
+    with db.connect() as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version = ?", (len(db.POSTGRES_MIGRATIONS),))
+        conn.execute("DROP TABLE ai_jobs")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "adjust_credits.py"
+    res = subprocess.run([sys.executable, script, "--user", uid("user-1"), "--change", "1", "--case", "T-1", "--note", "x"],
+                         env=os.environ, capture_output=True, text=True, timeout=60)
+    assert res.returncode != 0
+    assert "version" in res.stderr and "Traceback" not in res.stderr
+    with db.connect(migrate=False) as conn:
+        assert conn.execute("SELECT to_regclass('ai_jobs') AS t").fetchone()["t"] is None
 
 
 def test_report_finds_a_refund_without_a_deduction():
