@@ -1,4 +1,8 @@
-"""Shared fixtures: temporary SQLite, fake Omise and fake LLM. Nothing here touches the network."""
+"""Shared fixtures: temporary database, fake Omise and fake LLM. Nothing here calls an outside service.
+
+Every test runs on SQLite. With TEST_DATABASE_URL set it runs again on PostgreSQL, as CI does.
+All data in that database is deleted, so its name must end in "_test".
+"""
 import base64
 import hashlib
 import hmac
@@ -7,6 +11,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["FRONTEND_ORIGIN"] = "http://localhost:5173"  # read once, when main is imported
 
 import billing  # noqa: E402
+import db  # noqa: E402
 import main  # noqa: E402
 
 WEBHOOK_SECRET = b"test-webhook-secret-not-a-real-one"
@@ -61,10 +67,43 @@ class FakeLLM:
         return json.dumps({"analysis": f"answer {len(self.prompts)}", "suggestions": []}), {"total_tokens": 1}
 
 
-@pytest.fixture(autouse=True)
-def isolated_env(monkeypatch, tmp_path):
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+if TEST_DATABASE_URL and not urlsplit(TEST_DATABASE_URL).path.endswith("_test"):
+    raise RuntimeError('TEST_DATABASE_URL must name a database ending in "_test": the tests delete everything in it')
+
+
+def empty_postgres():
+    import psycopg
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+        conn.execute("DROP SCHEMA public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+
+
+def pytest_generate_tests(metafunc):
+    """Tests marked "postgres" or "sqlite" run on that database only, the rest on both."""
+    only = {m.name for m in metafunc.definition.iter_markers()} & {"postgres", "sqlite"}
+    kinds = [k for k in ("sqlite", "postgres") if not only or k in only]
+    if not TEST_DATABASE_URL:
+        kinds = [pytest.param(k, marks=pytest.mark.skip(reason="TEST_DATABASE_URL is not set"))
+                 if k == "postgres" and only else k for k in kinds if k != "postgres" or only]
+    metafunc.parametrize("database", kinds, indirect=True)
+
+
+@pytest.fixture
+def database(request, monkeypatch, tmp_path):
     monkeypatch.setenv("AI_DB_PATH", str(tmp_path / "test.sqlite3"))
-    monkeypatch.setenv("OMISE_SECRET_KEY", "fake-key-for-tests")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    if request.param == "postgres":
+        empty_postgres()
+        monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    yield request.param
+    db.close()
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(database, monkeypatch):
+    monkeypatch.setenv("OMISE_SECRET_KEY", "skey_test_fake_key_for_tests")
+    monkeypatch.setenv("OMISE_API_BASE", "http://127.0.0.1:1")  # a test without the fake must not reach Omise
     monkeypatch.setenv("OMISE_WEBHOOK_SECRET", base64.b64encode(WEBHOOK_SECRET).decode())
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key-for-tests")
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "true")

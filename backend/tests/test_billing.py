@@ -48,6 +48,13 @@ def test_wrong_currency_grants_nothing(client, omise, webhook):
     assert ai_store.get_balance("buyer") == 0
 
 
+def test_missing_currency_grants_nothing(client, omise, webhook):
+    order = order_for(client)
+    omise.pay(order["charge_id"], currency=None)
+    assert webhook(order["charge_id"]).json()["credited"] is False
+    assert ai_store.get_balance("buyer") == 0
+
+
 def test_bad_signature_is_rejected_before_calling_omise(client, omise, webhook):
     order = order_for(client)
     omise.pay(order["charge_id"])

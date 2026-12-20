@@ -15,8 +15,10 @@ import os
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -30,12 +32,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 try:  # imported as package (e.g. `uvicorn backend.main:app` from repo root)
-    from . import ai_store, billing, smc_engine
+    from . import ai_store, billing, db, smc_engine
     from .request_limits import BodySizeLimitMiddleware
     from .schemas import AnalyzeRequest, SmcAnalyzeRequest, Structure
 except ImportError:  # imported as top-level module (e.g. `cd backend; uvicorn main:app`)
     import ai_store
     import billing
+    import db
     import smc_engine
     from request_limits import BodySizeLimitMiddleware
     from schemas import AnalyzeRequest, SmcAnalyzeRequest, Structure
@@ -73,10 +76,23 @@ async def _invalid_request(request: Request, exc: RequestValidationError) -> JSO
     return JSONResponse({"detail": f"ข้อมูลที่ส่งมาไม่ถูกต้อง: {', '.join(problems)}"}, status_code=422)
 
 
+async def _store_unavailable(request: Request, exc: db.StoreError) -> JSONResponse:
+    """A 5xx also makes Omise deliver its webhook again later."""
+    log.error("Database unavailable for %s: %s", request.url.path, exc, exc_info=exc)
+    return JSONResponse({"detail": "ระบบฐานข้อมูลไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง"}, status_code=503)
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    yield
+    db.close()
+
+
 def create_app() -> FastAPI:
     docs = {} if _flag("API_DOCS_ENABLED") else {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    new_app = FastAPI(title="NextBrain Chart — Backend (cTrader OAuth + SMC Engine + Billing)", **docs)
+    new_app = FastAPI(title="NextBrain Chart — Backend (cTrader OAuth + SMC Engine + Billing)", lifespan=_lifespan, **docs)
     new_app.add_exception_handler(RequestValidationError, _invalid_request)
+    new_app.add_exception_handler(db.StoreError, _store_unavailable)
     new_app.add_middleware(BodySizeLimitMiddleware)
     # Added last so it is outermost: refusals above must carry CORS headers too.
     new_app.add_middleware(
@@ -128,6 +144,14 @@ def _safe_detail(payload: Any, secret: str) -> str:
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    """The process is alive. Use this for restarts: restarting does not repair a database."""
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready() -> dict[str, Any]:
+    """The database answers too. Use this for monitoring."""
+    await db.run(ai_store.ping)
     return {"status": "ok"}
 
 
@@ -504,7 +528,7 @@ def _extract_anthropic_usage(data: Any) -> dict[str, int]:
     }
 
 
-def _log_llm_call(
+async def _log_llm_call(
     *,
     provider: str,
     model: str,
@@ -516,7 +540,8 @@ def _log_llm_call(
 ) -> None:
     usage = usage or {}
     try:
-        ai_store.log_llm_usage(
+        await db.run(
+            ai_store.log_llm_usage,
             provider=provider,
             model=model,
             symbol=str(ctx.get("symbol", "")),
@@ -577,29 +602,29 @@ async def _call_deepseek_llm(
             upstream = await client.post(url, headers=headers, json=payload)
     except httpx.TimeoutException:
         log.warning("DeepSeek timeout after %.1fs", DEEPSEEK_TIMEOUT_SECONDS)
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="timeout")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="timeout")
         raise LLMCallError(provider, model, "timeout") from None
     except httpx.HTTPError as exc:
         log.warning("DeepSeek network error (%s)", type(exc).__name__)
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
         raise LLMCallError(provider, model, "network_error") from None
     if upstream.status_code >= 400:
         log.warning("DeepSeek returned HTTP %s", upstream.status_code)
         error_code = f"http_{upstream.status_code}"
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=error_code)
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=error_code)
         raise LLMCallError(provider, model, error_code, status_code=upstream.status_code)
     try:
         data = upstream.json()
     except ValueError:
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
         raise LLMCallError(provider, model, "invalid_json") from None
     usage = _extract_openai_usage(data)
     choices = data.get("choices") if isinstance(data, dict) else None
     content = ((choices or [{}])[0].get("message") or {}).get("content") if choices else ""
     if not isinstance(content, str) or not content.strip():
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error="empty_response")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error="empty_response")
         raise LLMCallError(provider, model, "empty_response")
-    _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
+    await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
     return content, usage
 
 
@@ -635,21 +660,21 @@ async def _call_anthropic_llm(
             upstream = await client.post(url, headers=headers, json=payload)
     except httpx.TimeoutException:
         log.warning("Anthropic timeout after %.1fs", ANTHROPIC_TIMEOUT_SECONDS)
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="timeout")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="timeout")
         raise LLMCallError(provider, model, "timeout") from None
     except httpx.HTTPError as exc:
         log.warning("Anthropic network error (%s)", type(exc).__name__)
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
         raise LLMCallError(provider, model, "network_error") from None
     if upstream.status_code >= 400:
         log.warning("Anthropic returned HTTP %s", upstream.status_code)
         error_code = f"http_{upstream.status_code}"
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=error_code)
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=error_code)
         raise LLMCallError(provider, model, error_code, status_code=upstream.status_code)
     try:
         data = upstream.json()
     except ValueError:
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
         raise LLMCallError(provider, model, "invalid_json") from None
     usage = _extract_anthropic_usage(data)
     blocks = data.get("content") if isinstance(data, dict) else None
@@ -660,9 +685,9 @@ async def _call_anthropic_llm(
         if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
     )
     if not text.strip():
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error="empty_response")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error="empty_response")
         raise LLMCallError(provider, model, "empty_response")
-    _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
+    await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
     return text, usage
 
 
@@ -695,21 +720,21 @@ async def _call_gemini_llm(
             upstream = await client.post(url, headers=headers, json=payload)
     except httpx.TimeoutException:
         log.warning("Gemini timeout after %.1fs", GEMINI_TIMEOUT_SECONDS)
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="timeout")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="timeout")
         raise LLMCallError(provider, model, "timeout") from None
     except httpx.HTTPError as exc:
         log.warning("Gemini network error (%s)", type(exc).__name__)
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="network_error")
         raise LLMCallError(provider, model, "network_error") from None
     if upstream.status_code >= 400:
         log.warning("Gemini returned HTTP %s", upstream.status_code)
         error_code = f"http_{upstream.status_code}"
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=error_code)
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error=error_code)
         raise LLMCallError(provider, model, error_code, status_code=upstream.status_code)
     try:
         data = upstream.json()
     except ValueError:
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=None, started=started, ok=False, error="invalid_json")
         raise LLMCallError(provider, model, "invalid_json") from None
     usage = _extract_gemini_usage(data)
     candidate = (data.get("candidates") or [{}])[0] if isinstance(data, dict) else {}
@@ -717,9 +742,9 @@ async def _call_gemini_llm(
     text = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text"))
     if not text.strip():
         reason = candidate.get("finishReason") if isinstance(candidate, dict) else None
-        _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error=str(reason or "empty_response"))
+        await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=False, error=str(reason or "empty_response"))
         raise LLMCallError(provider, model, "empty_response")
-    _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
+    await _log_llm_call(provider=provider, model=model, ctx=ctx, usage=usage, started=started, ok=True)
     return text, usage
 
 
@@ -869,24 +894,45 @@ async def smc_analyze(body: SmcAnalyzeRequest) -> dict[str, Any]:
     return result
 
 
-def _balance_or_none(user_id: str) -> int | None:
+async def _balance_or_none(user_id: str) -> int | None:
     """For display only: an unreadable balance must not replace an answer that is ready."""
     try:
-        return ai_store.get_balance(user_id)
+        return await db.run(ai_store.get_balance, user_id)
     except Exception:  # noqa: BLE001
         log.exception("Credit balance read failed")
         return None
 
 
-def _give_back(source: str, *, user_key: str, billing_user_id: str, credit_ref: str, request_id: str) -> None:
+def _refund(user_id: str, request_id: str) -> None:
+    """Undo the deduction of this request, if there was one."""
+    try:
+        ai_store.refund_credit(user_id, f"ai_explain:{request_id}", f"refund_error:{request_id}")
+    except Exception:  # noqa: BLE001
+        log.critical("Credit refund failed: user=%s request=%s", user_id, request_id, exc_info=True)
+
+
+def _give_back(source: str, *, user_key: str, billing_user_id: str, request_id: str) -> None:
     if source == "free_quota":
         _quota_refund(user_key)
     elif source == "credit":
-        try:
-            ai_store.refund_credit(billing_user_id, credit_ref, f"refund_error:{request_id}")
-        except Exception:  # noqa: BLE001
-            log.critical("Credit refund failed: user=%s request=%s ref=%s",
-                         billing_user_id, request_id, credit_ref, exc_info=True)
+        _refund(billing_user_id, request_id)
+
+
+async def _deduct_credit(user_id: str, credit_ref: str, request_id: str) -> bool:
+    job = db.submit(ai_store.deduct_credit, user_id, credit_ref, f"ai_explain:{request_id}")
+
+    def undo() -> None:
+        wait([job])
+        _refund(user_id, request_id)
+
+    try:
+        return await asyncio.shield(asyncio.wrap_future(job))
+    except (asyncio.CancelledError, db.StoreError):
+        # Cancelled: the deduction still finishes in its thread. Database error: it may have been
+        # saved just before the connection broke. Either way this request gives no answer, so undo it.
+        # Not awaited: a cancelled request may not wait, and nobody else should have to.
+        db.submit(undo)
+        raise
 
 
 @app.post("/api/ai/analyze")
@@ -894,7 +940,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     """Step 1 AI explanation: sends ONLY deterministic smc_engine JSON to the LLM.
 
     - Costs 1 credit from the 15/day free quota (BYOK frontend calls provider directly instead).
-    - Cache key: hash of the exact prompt, so an answer is only shared for identical input (SQLite).
+    - Cache key: hash of the exact prompt, so an answer is only shared for identical input.
     - Every LLM call logs prompt_tokens / candidates_tokens / thinking_tokens.
     """
     mode = body.mode if body.mode in {"smc", "ict"} else "smc"
@@ -923,10 +969,10 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     user_content = _build_explain_user_content(body, structure)
     cache_key = ai_store.make_cache_key(system_prompt, body.symbol, user_content)
 
-    # SQLite cache first: a hit never consumes a credit and never calls the LLM.
+    # Cache first: a hit never consumes a credit and never calls the LLM.
     # The cache is best effort, so a database problem here means "not cached".
     try:
-        cached_payload = ai_store.cache_get(cache_key, ttl_seconds=FREE_CACHE_TTL_SECONDS)
+        cached_payload = await db.run(ai_store.cache_get, cache_key, ttl_seconds=FREE_CACHE_TTL_SECONDS)
     except Exception:  # noqa: BLE001
         log.exception("AI cache read failed")
         cached_payload = None
@@ -938,7 +984,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
             "cached": True,
             "cache_key": cache_key,
             "charged_source": "cache",
-            "credit_balance": _balance_or_none(billing_user_id),
+            "credit_balance": await _balance_or_none(billing_user_id),
             "is_admin": is_admin,
             **snap,
         }
@@ -954,10 +1000,8 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
     try:
         if is_admin:
             charged_source = "admin"
-        elif ai_store.get_balance(billing_user_id) >= 1 and ai_store.deduct_credit(
-            billing_user_id,
-            credit_ref,
-            f"ai_explain:{request_id}",
+        elif await db.run(ai_store.get_balance, billing_user_id) >= 1 and await _deduct_credit(
+            billing_user_id, credit_ref, request_id,
         ):
             charged_source = "credit"
     except Exception:  # noqa: BLE001 - without the ledger we cannot tell who pays, so do no work
@@ -971,7 +1015,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
                 detail={
                     "code": "quota_exhausted",
                     "message": QUOTA_EXHAUSTED_MESSAGE,
-                    "credit_balance": _balance_or_none(billing_user_id),
+                    "credit_balance": await _balance_or_none(billing_user_id),
                     "quota_limit": FREE_QUOTA_LIMIT,
                     "quota_remaining": 0,
                     **snap,
@@ -985,6 +1029,8 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         "mode": mode,
         "last_candle_timestamp": last_ts,
     }
+    give_back = partial(_give_back, charged_source, user_key=user_key, billing_user_id=billing_user_id,
+                        request_id=request_id)
     try:
         raw_text, usage = await _call_free_llm(
             system_prompt,
@@ -992,13 +1038,14 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
             ctx,
         )
         parsed = _parse_explain_response(raw_text)
-    except (HTTPException, asyncio.CancelledError):
-        _give_back(charged_source, user_key=user_key, billing_user_id=billing_user_id,
-                   credit_ref=credit_ref, request_id=request_id)
+    except asyncio.CancelledError:
+        db.submit(give_back)  # not awaited: a cancelled request may not wait
+        raise
+    except HTTPException:
+        await db.run(give_back)
         raise
     except Exception:  # noqa: BLE001 - never charge a credit on unexpected failure
-        _give_back(charged_source, user_key=user_key, billing_user_id=billing_user_id,
-                   credit_ref=credit_ref, request_id=request_id)
+        await db.run(give_back)
         log.exception("Free AI explanation failed unexpectedly")
         raise HTTPException(status_code=502, detail="อธิบายโครงสร้างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง") from None
 
@@ -1012,7 +1059,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         "usage": usage,
     }
     try:
-        ai_store.cache_set(cache_key, payload)
+        await db.run(ai_store.cache_set, cache_key, payload)
     except Exception:  # noqa: BLE001 - the customer already paid for this answer
         log.exception("AI cache write failed")
     snap = _quota_snapshot(user_key)
@@ -1022,7 +1069,7 @@ async def ai_analyze(request: Request, body: AnalyzeRequest) -> dict[str, Any]:
         "cached": False,
         "cache_key": cache_key,
         "charged_source": charged_source,
-        "credit_balance": _balance_or_none(billing_user_id),
+        "credit_balance": await _balance_or_none(billing_user_id),
         "is_admin": is_admin,
         **snap,
     }

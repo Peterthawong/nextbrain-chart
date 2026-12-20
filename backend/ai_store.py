@@ -1,5 +1,6 @@
-"""SQLite persistence for V1.0: AI explanation cache + LLM token usage logs.
+"""Orders, credit ledger, AI explanation cache and LLM usage log.
 
+db.py decides where this is stored: PostgreSQL in production, SQLite for development.
 Cache key: hash of the exact AI input (see make_cache_key).
 """
 from __future__ import annotations
@@ -7,23 +8,20 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
-import os
-import sqlite3
-import threading
 import time
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Iterator
+from datetime import datetime, timezone
+from typing import Any
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parent / "nextbrain_ai.sqlite3"
-_SCHEMA_LOCK = threading.Lock()
-_SCHEMA_READY: set[str] = set()
+try:  # imported as package (repo root) or top-level module (cd backend)
+    from . import db
+except ImportError:  # pragma: no cover
+    import db
 
 
-def get_db_path() -> Path:
-    raw = (os.getenv("AI_DB_PATH") or "").strip()
-    return Path(raw) if raw else DEFAULT_DB_PATH
+def ping() -> None:
+    """Raise db.StoreError unless the database answers and its schema is in place."""
+    with db.connect() as conn:
+        conn.execute("SELECT COUNT(*) FROM credit_ledger WHERE id < 0").fetchone()
 
 
 def make_cache_key(*parts: str) -> str:
@@ -31,101 +29,9 @@ def make_cache_key(*parts: str) -> str:
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-@contextmanager
-def _connect() -> Iterator[sqlite3.Connection]:
-    path = get_db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    try:
-        key = str(path.resolve())
-        if key not in _SCHEMA_READY:
-            with _SCHEMA_LOCK:
-                if key not in _SCHEMA_READY:
-                    _ensure_schema(conn)
-                    _SCHEMA_READY.add(key)
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def _ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_cache (
-            cache_key TEXT PRIMARY KEY,
-            payload_json TEXT NOT NULL,
-            created_at REAL NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS llm_usage (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at REAL NOT NULL,
-            provider TEXT,
-            model TEXT,
-            symbol TEXT,
-            timeframe TEXT,
-            mode TEXT,
-            last_candle_timestamp TEXT,
-            prompt_tokens INTEGER NOT NULL DEFAULT 0,
-            candidates_tokens INTEGER NOT NULL DEFAULT 0,
-            thinking_tokens INTEGER NOT NULL DEFAULT 0,
-            total_tokens INTEGER NOT NULL DEFAULT 0,
-            latency_ms REAL,
-            ok INTEGER NOT NULL DEFAULT 1,
-            error TEXT
-        )
-        """
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_llm_usage_created_at ON llm_usage(created_at)"
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS payment_orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            order_id TEXT NOT NULL UNIQUE,
-            user_id TEXT NOT NULL,
-            omise_charge_id TEXT UNIQUE,
-            amount_thb INTEGER NOT NULL DEFAULT 99,
-            credits INTEGER NOT NULL DEFAULT 60,
-            status TEXT NOT NULL DEFAULT 'pending',
-            expires_at TEXT,
-            created_at REAL NOT NULL,
-            paid_at REAL
-        )
-        """
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(user_id)"
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS credit_ledger (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            delta INTEGER NOT NULL,
-            reason TEXT NOT NULL,
-            ref_id TEXT,
-            idempotency_key TEXT NOT NULL UNIQUE,
-            expires_at TEXT,
-            created_at REAL NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_credit_ledger_user ON credit_ledger(user_id, created_at)"
-    )
-    conn.commit()
-
-
 def cache_get(cache_key: str, ttl_seconds: float | None = None) -> dict[str, Any] | None:
     now = time.time()
-    with _connect() as conn:
+    with db.connect() as conn:
         row = conn.execute(
             "SELECT payload_json, created_at FROM ai_cache WHERE cache_key = ?",
             (cache_key,),
@@ -143,7 +49,7 @@ def cache_get(cache_key: str, ttl_seconds: float | None = None) -> dict[str, Any
 
 
 def cache_set(cache_key: str, payload: dict[str, Any]) -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             INSERT INTO ai_cache (cache_key, payload_json, created_at)
@@ -173,7 +79,7 @@ def log_llm_usage(
     error: str | None = None,
 ) -> None:
     total = total_tokens if total_tokens is not None else (prompt_tokens + candidates_tokens + thinking_tokens)
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             INSERT INTO llm_usage (
@@ -192,7 +98,7 @@ def log_llm_usage(
 
 
 def recent_llm_usage(limit: int = 50) -> list[dict[str, Any]]:
-    with _connect() as conn:
+    with db.connect() as conn:
         rows = conn.execute(
             "SELECT * FROM llm_usage ORDER BY id DESC LIMIT ?",
             (max(1, int(limit)),),
@@ -240,7 +146,7 @@ def create_payment_order(
     expires_at: str | None = None,
 ) -> dict[str, Any]:
     now = time.time()
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             INSERT INTO payment_orders (
@@ -254,13 +160,13 @@ def create_payment_order(
 
 
 def get_order_by_order_id(order_id: str) -> dict[str, Any] | None:
-    with _connect() as conn:
+    with db.connect() as conn:
         row = conn.execute("SELECT * FROM payment_orders WHERE order_id = ?", (order_id,)).fetchone()
     return dict(row) if row else None
 
 
 def get_order_by_charge_id(omise_charge_id: str) -> dict[str, Any] | None:
-    with _connect() as conn:
+    with db.connect() as conn:
         row = conn.execute(
             "SELECT * FROM payment_orders WHERE omise_charge_id = ?",
             (omise_charge_id,),
@@ -271,7 +177,7 @@ def get_order_by_charge_id(omise_charge_id: str) -> dict[str, Any] | None:
 def update_order_status_by_charge(omise_charge_id: str, status: str) -> bool:
     if status not in {"pending", "paid", "failed", "expired"}:
         return False
-    with _connect() as conn:
+    with db.connect() as conn:
         cur = conn.execute(
             "UPDATE payment_orders SET status = ? WHERE omise_charge_id = ? AND status != 'paid'",
             (status, omise_charge_id),
@@ -285,7 +191,7 @@ def get_balance(user_id: str) -> int:
     if not user_id:
         return 0
     now = _now_iso()
-    with _connect() as conn:
+    with db.connect() as conn:
         row = conn.execute(
             """
             SELECT COALESCE(SUM(delta), 0) AS balance
@@ -305,8 +211,8 @@ def deduct_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> boo
     if not user_id or not idempotency_key:
         return False
     now_iso = _now_iso()
-    with _connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with db.connect() as conn:
+        conn.begin_exclusive(f"credits:{user_id}")
         existing = conn.execute(
             "SELECT user_id, delta FROM credit_ledger WHERE idempotency_key = ?",
             (idempotency_key,),
@@ -315,47 +221,41 @@ def deduct_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> boo
             conn.rollback()
             return existing["user_id"] == user_id and int(existing["delta"]) < 0
 
-        row = conn.execute(
+        # A deduction and its refund carry the expiry of the purchase they belong to, so the sum per
+        # expiry is what is left of that purchase. Use the one that expires first.
+        lot = conn.execute(
             """
-            SELECT COALESCE(SUM(delta), 0) AS balance
+            SELECT expires_at
             FROM credit_ledger
             WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)
+            GROUP BY expires_at
+            HAVING SUM(delta) > 0
+            ORDER BY (expires_at IS NULL), expires_at
+            LIMIT 1
             """,
             (user_id, now_iso),
         ).fetchone()
-        if int(row["balance"] or 0) < 1:
+        if not lot:
             conn.rollback()
             return False
-
-        # Align the debit's expiry with the earliest-expiring active credit lot so expired
-        # purchases do not leave dangling negative entries against a future purchase.
-        expiry_row = conn.execute(
-            """
-            SELECT MIN(expires_at) AS expires_at
-            FROM credit_ledger
-            WHERE user_id = ? AND delta > 0 AND expires_at IS NOT NULL AND expires_at > ?
-            """,
-            (user_id, now_iso),
-        ).fetchone()
-        expires_at = expiry_row["expires_at"] if expiry_row else None
         conn.execute(
             """
             INSERT INTO credit_ledger (
                 user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
             ) VALUES (?, -1, 'ai_explain', ?, ?, ?, ?)
             """,
-            (user_id, ref_id, idempotency_key, expires_at, time.time()),
+            (user_id, ref_id, idempotency_key, lot["expires_at"], time.time()),
         )
         conn.commit()
         return True
 
 
-def refund_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> bool:
-    """Refund 1 credit after an LLM failure (idempotent)."""
-    if not user_id or not idempotency_key:
+def refund_credit(user_id: str, debit_key: str, idempotency_key: str) -> bool:
+    """Undo the deduction made with debit_key (idempotent). False when there is no such deduction."""
+    if not user_id or not debit_key or not idempotency_key:
         return False
-    with _connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with db.connect() as conn:
+        conn.begin_exclusive(f"credits:{user_id}")
         existing = conn.execute(
             "SELECT user_id, delta FROM credit_ledger WHERE idempotency_key = ?",
             (idempotency_key,),
@@ -364,22 +264,20 @@ def refund_credit(user_id: str, ref_id: str | None, idempotency_key: str) -> boo
             conn.rollback()
             return existing["user_id"] == user_id and int(existing["delta"]) > 0
 
-        orig = conn.execute(
-            """
-            SELECT expires_at FROM credit_ledger
-            WHERE user_id = ? AND ref_id = ? AND delta < 0
-            ORDER BY id DESC LIMIT 1
-            """,
-            (user_id, ref_id),
+        debit = conn.execute(
+            "SELECT ref_id, expires_at FROM credit_ledger WHERE idempotency_key = ? AND user_id = ? AND delta < 0",
+            (debit_key, user_id),
         ).fetchone()
-        expires_at = orig["expires_at"] if orig else None
+        if not debit:
+            conn.rollback()
+            return False
         conn.execute(
             """
             INSERT INTO credit_ledger (
                 user_id, delta, reason, ref_id, idempotency_key, expires_at, created_at
             ) VALUES (?, 1, 'refund_error', ?, ?, ?, ?)
             """,
-            (user_id, ref_id, idempotency_key, expires_at, time.time()),
+            (user_id, debit["ref_id"], idempotency_key, debit["expires_at"], time.time()),
         )
         conn.commit()
         return True
@@ -394,8 +292,8 @@ def mark_order_paid_and_grant_credits(
     if not omise_charge_id:
         return False
     now = time.time()
-    with _connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with db.connect() as conn:
+        conn.begin_exclusive(f"charge:{omise_charge_id}")
         order = conn.execute(
             "SELECT * FROM payment_orders WHERE omise_charge_id = ?",
             (omise_charge_id,),
@@ -436,9 +334,34 @@ def mark_order_paid_and_grant_credits(
 
 
 def recent_credit_ledger(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
-    with _connect() as conn:
+    with db.connect() as conn:
         rows = conn.execute(
             "SELECT * FROM credit_ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?",
             (user_id, max(1, int(limit))),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def integrity_report() -> dict[str, int]:
+    """Totals to compare before and after a restore. The last three must always be 0. Changes nothing."""
+    queries = {
+        "orders": "SELECT COUNT(*) AS n FROM payment_orders",
+        "paid_orders": "SELECT COUNT(*) AS n FROM payment_orders WHERE status = 'paid'",
+        "paid_thb": "SELECT COALESCE(SUM(amount_thb), 0) AS n FROM payment_orders WHERE status = 'paid'",
+        "ledger_rows": "SELECT COUNT(*) AS n FROM credit_ledger",
+        "ledger_sum": "SELECT COALESCE(SUM(delta), 0) AS n FROM credit_ledger",
+        "last_ledger_id": "SELECT COALESCE(MAX(id), 0) AS n FROM credit_ledger",
+        "paid_without_credits": """
+            SELECT COUNT(*) AS n FROM payment_orders o WHERE o.status = 'paid' AND NOT EXISTS (
+                SELECT 1 FROM credit_ledger l
+                WHERE l.idempotency_key = 'purchase:' || o.order_id
+                  AND l.delta = o.credits AND l.user_id = o.user_id)""",
+        "credits_without_payment": """
+            SELECT COUNT(*) AS n FROM credit_ledger l WHERE l.reason = 'purchase' AND NOT EXISTS (
+                SELECT 1 FROM payment_orders o WHERE o.order_id = l.ref_id AND o.status = 'paid')""",
+        "users_below_zero": """
+            SELECT COUNT(*) AS n FROM (
+                SELECT user_id FROM credit_ledger GROUP BY user_id HAVING SUM(delta) < 0) AS negative""",
+    }
+    with db.connect(migrate=False) as conn:
+        return {name: int(conn.execute(sql).fetchone()["n"]) for name, sql in queries.items()}

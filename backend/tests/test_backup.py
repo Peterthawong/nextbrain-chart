@@ -1,0 +1,115 @@
+"""Restore rehearsal with the real scripts: back up, restore elsewhere, compare."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import ai_store
+import db
+import pytest
+
+pytestmark = pytest.mark.postgres
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def run(*args, **env):
+    return subprocess.run([str(a) for a in args], env={**os.environ, **env}, capture_output=True, text=True, timeout=60)
+
+
+@pytest.fixture
+def target():
+    """A second, empty database next to the test database."""
+    import psycopg
+    url = os.environ["DATABASE_URL"]
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("DROP DATABASE IF EXISTS restored_test WITH (FORCE)")
+        conn.execute("CREATE DATABASE restored_test")
+    yield urlsplit(url)._replace(path="/restored_test").geturl()
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("DROP DATABASE IF EXISTS restored_test WITH (FORCE)")
+
+
+def count_tables(url):
+    import psycopg
+    with psycopg.connect(url) as conn:
+        return conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").fetchone()[0]
+
+
+@pytest.fixture
+def backup(tmp_path, buy):
+    buy("user-1")
+    ai_store.deduct_credit("user-1", "ref", "key-1")
+    ai_store.cache_set("k", {"analysis": "x"})
+    key = tmp_path / "key.txt"
+    made = run("age-keygen", "-o", key)
+    recipient = made.stderr.split()[-1]
+    done = run(SCRIPTS / "backup_db.sh", tmp_path / "out", BACKUP_AGE_RECIPIENT=recipient)
+    assert done.returncode == 0, done.stderr
+    return Path(done.stdout.strip()), key
+
+
+def test_restored_database_has_the_same_money_and_keeps_working(backup, target, monkeypatch):
+    file, key = backup
+    assert b"user-1" not in file.read_bytes()
+    before = run(sys.executable, SCRIPTS / "db_report.py")
+    restored = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=target)
+    assert restored.returncode == 0, restored.stderr
+    after = run(sys.executable, SCRIPTS / "db_report.py", DATABASE_URL=target)
+    assert (before.returncode, after.returncode) == (0, 0)
+    assert before.stdout == after.stdout
+
+    db.close()
+    monkeypatch.setenv("DATABASE_URL", target)
+    assert ai_store.get_balance("user-1") == 59
+    assert ai_store.deduct_credit("user-1", "ref", "key-1") is True  # already charged before the backup
+    assert ai_store.get_balance("user-1") == 59
+    assert ai_store.deduct_credit("user-1", "ref", "key-2") is True
+    assert ai_store.get_balance("user-1") == 58
+
+
+def test_restore_refuses_a_database_that_is_in_use(backup):
+    file, key = backup
+    res = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=os.environ["DATABASE_URL"])
+    assert res.returncode != 0
+    assert "already has" in res.stderr
+    assert ai_store.get_balance("user-1") == 59
+
+
+def test_damaged_backup_restores_nothing(backup, target):
+    file, key = backup
+    file.write_bytes(file.read_bytes()[:-20])
+    assert run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=target).returncode != 0
+    assert count_tables(target) == 0
+
+
+def test_report_changes_nothing(target):
+    """Creating tables here would make restore_db.sh refuse the database."""
+    res = run(sys.executable, SCRIPTS / "db_report.py", DATABASE_URL=target)
+    assert res.returncode != 0
+    assert "Traceback" not in res.stderr
+    assert count_tables(target) == 0
+
+
+def test_failed_backup_leaves_no_file(tmp_path):
+    res = run(SCRIPTS / "backup_db.sh", tmp_path / "out", DATABASE_URL="postgresql://127.0.0.1:1/x",
+              BACKUP_AGE_RECIPIENT="age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p")
+    assert res.returncode != 0
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+@pytest.mark.parametrize("tool", ["pg_dump", "pg_restore"])
+def test_other_tool_version_is_refused(backup, target, tmp_path, tool):
+    """A newer pg_restore fails half way; say so before starting."""
+    file, key = backup
+    fake = tmp_path / "bin" / tool
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho '{tool} (PostgreSQL) 99.1'\n")
+    fake.chmod(0o755)
+    path = {"PATH": f"{fake.parent}:{os.environ['PATH']}"}
+    if tool == "pg_dump":
+        res = run(SCRIPTS / "backup_db.sh", tmp_path / "other", BACKUP_AGE_RECIPIENT="age1unused", **path)
+    else:
+        res = run(SCRIPTS / "restore_db.sh", file, key, TARGET_DATABASE_URL=target, **path)
+    assert res.returncode != 0
+    assert "version 99" in res.stderr
