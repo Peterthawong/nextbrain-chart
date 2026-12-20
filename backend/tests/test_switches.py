@@ -1,7 +1,7 @@
 """Features that stay off until someone turns them on."""
 import main
 import pytest
-from conftest import signed_in
+from conftest import charge_of, signed_in
 from fastapi.testclient import TestClient
 
 
@@ -15,9 +15,9 @@ def test_checkout_is_closed_by_default(client, omise, monkeypatch):
 
 def test_webhook_still_works_while_checkout_is_closed(client, omise, webhook, monkeypatch):
     order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
-    omise.pay(order["charge_id"])
+    omise.pay(charge_of(order))
     monkeypatch.setenv("BILLING_CHECKOUT_ENABLED", "false")
-    assert webhook(order["charge_id"]).json()["credited"] is True
+    assert webhook(charge_of(order)).json()["credited"] is True
 
 
 @pytest.mark.parametrize("body", [{"code": "abc"}, {}, {"code": "x" * 5000}])

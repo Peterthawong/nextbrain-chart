@@ -351,11 +351,9 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     }
     if (topUpModal) { try { topUpModal.close(); } catch { /* ignore */ } }
     topUpModal = openPromptPayModal({
-      currentBalance: creditBalance,
-      onBalanceChange: (balance) => applyCreditBalance(balance),
-      onPaid: (balance) => {
+      onPaid: ({ credits, balance }) => {
         applyCreditBalance(balance);
-        addMessage('assistant', `เติมเครดิตสำเร็จ +60 เครดิต — เครดิตคงเหลือ ${balance} เครดิต (อายุการใช้งาน 12 เดือน)`, 'Billing · PromptPay');
+        addMessage('assistant', `เติมเครดิตสำเร็จ +${credits} เครดิต — เครดิตคงเหลือ ${balance} เครดิต (อายุการใช้งาน 12 เดือน)`, 'Billing · PromptPay');
       },
     });
   };

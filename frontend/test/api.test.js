@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   analyzeSmc, explainStructureFree, fetchFreeQuota, getBackendUrl, getClientId,
 } from '../src/freeQuota.js';
-import { createPromptPayOrder, fetchCreditBalance } from '../src/billing.js';
+import { createPromptPayOrder, fetchCreditBalance, fetchOrder, safeQrUrl } from '../src/billing.js';
 import { clearSession, saveSession } from '../src/session.js';
 
 const reply = (status, body) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -80,5 +80,24 @@ describe('balances', () => {
   it('shows the server message when checkout is refused', async () => {
     await expect(createPromptPayOrder({ fetchImpl: reply(503, { detail: 'ยังไม่เปิดให้บริการ' }) }))
       .rejects.toThrow('ยังไม่เปิดให้บริการ');
+  });
+});
+
+describe('payment', () => {
+  it('follows one order, and says nothing when it cannot tell', async () => {
+    const order = { order_id: 'ord_1', status: 'paid', balance: 60 };
+    const fetchImpl = reply(200, order);
+    expect(await fetchOrder('ord_1', { fetchImpl })).toEqual(order);
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.example.test/api/billing/orders/ord_1');
+    expect(await fetchOrder('ord_2', { fetchImpl: reply(200, order) })).toBeNull();
+    expect(await fetchOrder('ord_1', { fetchImpl: reply(503, {}) })).toBeNull();
+  });
+
+  it('only shows a QR code from Omise over https', () => {
+    expect(safeQrUrl('https://api.omise.co/charges/x/qr.svg')).toBe('https://api.omise.co/charges/x/qr.svg');
+    for (const bad of ['http://api.omise.co/x', 'https://evil.example/x', 'https://omise.co.evil.example/', 'https://evilomise.co/',
+      'javascript:alert(1)', 'data:image/png;base64,x', '', null, undefined]) {
+      expect(safeQrUrl(bad)).toBe('');
+    }
   });
 });

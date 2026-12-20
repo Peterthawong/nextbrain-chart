@@ -85,18 +85,25 @@ async def _store_unavailable(request: Request, exc: db.StoreError) -> JSONRespon
     return JSONResponse({"detail": "ระบบฐานข้อมูลไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่อีกครั้ง"}, status_code=503)
 
 
-PURGE_EVERY = 60  # minutes
 HOUSEKEEPING_SECONDS = 60
+# (every how many minutes, what)
+HOUSEKEEPING = [
+    (1, "refund unfinished answers", lambda: db.run(credit_jobs.refund_stale)),
+    (1, "check waiting orders", lambda: billing.check_waiting_orders()),
+    (10, "reconcile with Omise", lambda: billing.reconcile()),
+    (60, "delete old data", lambda: db.run(limits.purge)),
+]
 
 
 async def _housekeeping() -> None:
-    """Every minute give back credits of unfinished answers, every hour delete old data."""
     for minute in itertools.count():
-        for job in [credit_jobs.refund_stale] + ([limits.purge] if minute % PURGE_EVERY == 0 else []):
+        for every, name, job in HOUSEKEEPING:
+            if minute % every:
+                continue
             try:
-                await db.run(job)
+                await job()
             except Exception:  # noqa: BLE001 - try again next time
-                log.exception("Housekeeping failed: %s", job.__name__)
+                log.exception("Housekeeping failed: %s", name)
         await asyncio.sleep(HOUSEKEEPING_SECONDS)
 
 

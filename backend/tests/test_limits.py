@@ -10,8 +10,9 @@ import db
 import httpx
 import limits
 import main
+import orders
 import pytest
-from conftest import signed_in, uid
+from conftest import charge_of, signed_in, uid
 
 HEADER = "CF-Connecting-IP"
 
@@ -277,22 +278,35 @@ def test_housekeeping_runs_at_start_and_survives_errors(monkeypatch):
     calls = []
 
     def failing(name):
-        def run():
+        async def run():
             calls.append(name)
             raise db.StoreError("down")
         return run
 
-    monkeypatch.setattr(limits, "purge", failing("purge"))
-    monkeypatch.setattr(credit_jobs, "refund_stale", failing("refund"))
+    monkeypatch.setattr(main, "HOUSEKEEPING", [(1, "a", failing("a")), (3, "b", failing("b"))])
     monkeypatch.setattr(main, "HOUSEKEEPING_SECONDS", 0.01)
-    monkeypatch.setattr(main, "PURGE_EVERY", 3)
 
     async def run():
         async with main._lifespan(main.app):
             await asyncio.sleep(0.2)
 
     asyncio.run(run())
-    assert calls[:6] == ["refund", "purge", "refund", "refund", "refund", "purge"]
+    assert calls[:6] == ["a", "b", "a", "a", "a", "b"]
+
+
+def test_housekeeping_does_every_job(monkeypatch, omise):
+    done = []
+    monkeypatch.setattr(credit_jobs, "refund_stale", lambda: done.append("refund"))
+    monkeypatch.setattr(limits, "purge", lambda: done.append("purge"))
+    omise.charges["x"] = {"id": "x", "paid": False, "status": "pending"}
+
+    async def run():
+        async with main._lifespan(main.app):
+            await asyncio.sleep(0.3)
+
+    asyncio.run(run())
+    assert done == ["refund", "purge"]
+    assert [path.split("?")[0] for _, path in omise.requests] == ["/charges"]
 
 
 # --- Rate limits ---
@@ -314,8 +328,13 @@ def test_rate_limit_by_key_and_period(monkeypatch):
 
 
 def test_checkout_is_limited_per_account(client, omise):
-    codes = [client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).status_code for _ in range(6)]
-    assert codes == [200] * 5 + [429]
+    def new_qr():
+        res = client.post("/api/billing/create-promptpay", headers=signed_in("buyer"))
+        if res.status_code == 200:
+            orders.close_unpaid(res.json()["order_id"], "expired")
+        return res.status_code
+
+    assert [new_qr() for _ in range(6)] == [200] * 5 + [429]
     assert client.post("/api/billing/create-promptpay", headers=signed_in("other")).status_code == 200
 
 
@@ -341,8 +360,8 @@ def test_explanations_are_limited_even_from_the_cache(explain, llm):
 
 def test_omise_and_health_checks_are_never_limited(client, omise, webhook, monkeypatch):
     order = client.post("/api/billing/create-promptpay", headers=signed_in("buyer")).json()
-    omise.pay(order["charge_id"])
+    omise.pay(charge_of(order))
     monkeypatch.setattr(limits.ANY, "limit", 0)
-    assert webhook(order["charge_id"]).json()["credited"] is True
+    assert webhook(charge_of(order)).json()["credited"] is True
     assert client.get("/health").status_code == 200
     assert ai_store.get_balance(uid("buyer")) == 60

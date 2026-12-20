@@ -12,7 +12,7 @@ import db
 import httpx
 import main
 import pytest
-from conftest import balance, signed_in, spend, uid
+from conftest import balance, purchase, signed_in, spend, uid
 
 
 def ask_together(engine_result, count, name="user-1", other=None):
@@ -163,8 +163,7 @@ def test_customer_need_not_wait_for_housekeeping(buy, explain, llm, engine_resul
 
 
 def test_finish_and_refund_cannot_both_happen():
-    ai_store.create_payment_order(order_id="o", user_id="u", omise_charge_id="c")
-    ai_store.mark_order_paid_and_grant_credits("c")
+    purchase("u")
     spend("u", "a")
     assert credit_jobs.finish("a", "q", {"analysis": "x"}) is True
     assert credit_jobs.refund("a") is False
