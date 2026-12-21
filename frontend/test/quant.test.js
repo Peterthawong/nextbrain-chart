@@ -157,6 +157,73 @@ describe('tools', () => {
   });
 });
 
+describe('a switch to another market while the AI works', () => {
+  const btc = { ...market, symbol: 'binance:BTCUSDT' };
+
+  it('stops the tools: no zone of gold on the chart of bitcoin', async () => {
+    world();
+    let now = market;
+    const { call: use } = createToolbox({ getMarket: () => now });
+    const { order_blocks: [{ id }] } = await use('analyzeStructure');
+    now = btc;
+    await expect(use('drawZones', { ids: [id] })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(drawings).toEqual([]);
+  });
+
+  it('stops a tool whose data arrives after the switch, before the AI sees it', async () => {
+    world();
+    let now = market;
+    const fetchCandles = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (...args) => { now = btc; return fetchCandles(...args); }));
+    const onTool = vi.fn();
+    await expect(createToolbox({ getMarket: () => now, onTool }).call('readCandles')).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(onTool.mock.calls.some(([step]) => 'output' in step)).toBe(false);
+  });
+
+  it('does not pay for a second answer once the chart switched', async () => {
+    const sent = world([{ text: 'แนวรับ 3,999.9' }]);
+    let now = market;
+    const fetchBoth = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (!String(url).includes('hyperliquid')) now = btc;
+      return fetchBoth(url, init);
+    }));
+    await expect(askQuant({
+      question: 'ทองเป็นอย่างไร', getMarket: () => now, config: { provider: 'gemini', models: {}, keys: { gemini: 'test' } },
+    })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('does not ask the AI at all when the chart switched while the first price loaded', async () => {
+    const sent = world();
+    let now = market;
+    const fetchBoth = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).includes('hyperliquid')) now = btc;
+      return fetchBoth(url, init);
+    }));
+    await expect(askQuant({
+      question: 'ทองเป็นอย่างไร', getMarket: () => now, config: { provider: 'gemini', models: {}, keys: { gemini: 'test' } },
+    })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('stops a tool that fails after the switch, instead of handing its error to the AI', async () => {
+    let now = market;
+    vi.stubGlobal('fetch', vi.fn(async () => { now = btc; return new Response('[]'); }));
+    await expect(createToolbox({ getMarket: () => now }).call('readCandles')).rejects.toThrow('เปลี่ยนกราฟ');
+  });
+
+  it('ends the question, also when the AI only writes its answer after the switch', async () => {
+    world(call('readCandles'), [{ text: 'ทองยังเป็นขาขึ้น' }]);
+    let now = market;
+    const onTool = ({ output }) => { if (output) now = btc; };
+    await expect(askQuant({
+      question: 'ทองเป็นอย่างไร', getMarket: () => now, onTool, config: { provider: 'gemini', models: {}, keys: { gemini: 'test' } },
+    })).rejects.toThrow('เปลี่ยนกราฟ');
+  });
+});
+
 describe('a question', () => {
   it('reaches the AI, and the tools answer it', async () => {
     const sent = world(call('analyzeStructure'), [{ text: 'โครงสร้างเป็นขาขึ้น\n[[SUGGESTIONS: ก | ข | ค]]' }]);
