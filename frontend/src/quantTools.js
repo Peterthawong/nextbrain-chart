@@ -216,6 +216,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         timeframe: tf, price_now: price,
         big_picture: {
           trend: TREND[big.trend], sequence: big.sequence,
+          ...(big.broke ? { broke: { was: TREND[big.broke.was], closed_beyond: step(big.broke) } } : {}),
           highs_above: big.highs_above.map(step), lows_below: big.lows_below.map(step),
         },
         latest_break: DIRECTION[result.bias] ?? 'ยังไม่มี',

@@ -36,6 +36,28 @@ describe('the big picture from the major swings', () => {
     expect(out.highs_above.map((s) => s.price)).toEqual([3720]);
   });
 
+  it('stops calling it an uptrend once a candle closes below the last higher low, before a new low is confirmed', () => {
+    const candles = zigzag([3600, 3500, 3640, 3560, 3680, 3600, 3720, 3400]);
+    const out = bigPicture(candles, 3400);
+    expect(out.trend).toBe('mixed');
+    expect(out.broke).toEqual({ was: 'up', price: 3600, time: expect.any(Number) });
+    expect(out.highs_above.map((s) => s.price)).toEqual([3720]);
+  });
+
+  it('stops calling it a downtrend once a candle closes above the last lower high', () => {
+    const candles = zigzag([3700, 3801, 3700, 3747, 3660, 3717, 3640, 3900]);
+    const out = bigPicture(candles, 3900);
+    expect(out.trend).toBe('mixed');
+    expect(out.broke).toMatchObject({ was: 'down', price: 3717 });
+  });
+
+  it('keeps an uptrend while price only dips toward the last higher low', () => {
+    const candles = zigzag([3600, 3500, 3640, 3560, 3680, 3600, 3720, 3610]);
+    const out = bigPicture(candles, 3610);
+    expect(out.trend).toBe('up');
+    expect(out).not.toHaveProperty('broke');
+  });
+
   it('calls it mixed when highs and lows disagree', () => {
     const candles = zigzag([3600, 3700, 3550, 3750, 3500, 3600]);
     expect(bigPicture(candles, 3600).trend).toBe('mixed');

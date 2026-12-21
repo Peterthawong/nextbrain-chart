@@ -21,7 +21,7 @@ function staircase(swings, beyond) {
 /**
  * @param {Array<{time:number,open:number,high:number,low:number,close:number}>} candles closed, oldest first
  * @param {number} price where price is now
- * @returns {{trend:'up'|'down'|'mixed', sequence:string[], highs_above:{price:number,time:number}[], lows_below:{price:number,time:number}[]}}
+ * @returns {{trend:'up'|'down'|'mixed', broke?:{was:'up'|'down', price:number, time:number}, sequence:string[], highs_above:{price:number,time:number}[], lows_below:{price:number,time:number}[]}}
  */
 export function bigPicture(candles, price, lookback = MAJOR) {
   const swings = findSwings(candles, lookback);
@@ -35,9 +35,19 @@ export function bigPicture(candles, price, lookback = MAJOR) {
   }
   const lastOf = (type) => labelled.filter((s) => s.type === type).at(-1)?.label;
   const [high, low] = [lastOf('high'), lastOf('low')];
-  const trend = high === 'HH' && low === 'HL' ? 'up' : high === 'LH' && low === 'LL' ? 'down' : 'mixed';
+  let trend = high === 'HH' && low === 'HL' ? 'up' : high === 'LH' && low === 'LL' ? 'down' : 'mixed';
+  // A new swing is confirmed only five candles after the turn. Until then a close beyond the swing that
+  // holds the trend (the last higher low, or the last lower high) has already ended it.
+  const close = candles.at(-1)?.close;
+  const holding = trend === 'up' ? last.low : trend === 'down' ? last.high : null;
+  let broke;
+  if (holding && (trend === 'up' ? close < holding.price : close > holding.price)) {
+    broke = { was: trend, price: holding.price, time: holding.time };
+    trend = 'mixed';
+  }
   return {
     trend,
+    ...(broke ? { broke } : {}),
     sequence: labelled.slice(-6).map((s) => s.label),
     highs_above: staircase(swings.filter((s) => s.type === 'high'), (p, kept) => p > price && (kept == null || p > kept)),
     lows_below: staircase(swings.filter((s) => s.type === 'low'), (p, kept) => p < price && (kept == null || p < kept)),
