@@ -157,13 +157,21 @@ const TITLES = {
   readIndicators: 'อ่านอินดิเคเตอร์', showIndicator: 'เปิดอินดิเคเตอร์', clearMine: 'ลบสิ่งที่ AI ใส่', proposeWatch: 'เตรียมแจ้งเตือน',
 };
 
+export const MARKET_CHANGED = 'คุณเปลี่ยนกราฟระหว่างที่ AI ทำงาน คำตอบนี้จึงยกเลิก ถามใหม่บนกราฟนี้ได้เลยครับ';
+
+/** Throws once the chart shows another market than when the question began: its prices and zones belong to that one. */
+export function sameMarket(getMarket, symbol) {
+  if (getMarket().symbol !== symbol) throw Object.assign(new Error(MARKET_CHANGED), { name: 'MarketChanged' });
+}
+
 /**
- * The tools of one question.
- * @param {() => {timeframe:string, timeZone:string}} opts.getMarket the chart as it is now
+ * The tools of one question, on the market the chart shows when they are made.
+ * @param {() => {symbol:string, timeframe:string, timeZone:string}} opts.getMarket the chart as it is now
  * @param {(call:{id:number, title:string, input:object, output?:object, error?:string})=>void} [opts.onTool]
  *   called twice per use: when it starts, and with its output or error when it ends
  */
 export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) {
+  const { symbol } = getMarket();
   const zones = new Map(); // id -> drawing, from the latest analysis of each timeframe
   let calls = 0;
   let title = ''; // of the use in progress; the model's calls run one after the other
@@ -285,8 +293,9 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
 
   return {
     known,
-    /** Never throws: the model reads the error and can correct itself. */
+    /** Throws only when the market changed (see sameMarket); any other error goes back to the model to correct itself. */
     async call(name, args) {
+      sameMarket(getMarket, symbol);
       const input = args && typeof args === 'object' ? args : {};
       const id = calls += 1;
       title = TITLES[name] ?? 'เครื่องมือที่ไม่รู้จัก';

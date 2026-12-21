@@ -4,7 +4,7 @@
  * (no server of ours). What the model can do on the chart, and the check on its prices, are in quantTools.js.
  */
 import { getCandles } from './aiTools.js';
-import { TOOL_DEFS, clockTime, createToolbox, withoutUnknown } from './quantTools.js';
+import { TOOL_DEFS, clockTime, createToolbox, sameMarket, withoutUnknown } from './quantTools.js';
 
 export const CONFIG_KEY = 'nextbrain.quant.config';
 
@@ -453,6 +453,7 @@ export async function askQuant({ question, history = [], getMarket, config, onTo
       `ราคาเหล่านี้ไม่อยู่ในข้อมูลที่อ่านมา: ${unknown.join(', ')} อ่านข้อมูลด้วยเครื่องมืออีกครั้งถ้าจำเป็น แล้วตอบคำถามเดิมใหม่ทั้งหมด โดยใช้เฉพาะราคาที่มีจริงและตรงทุกหลัก`);
     unknown = toolbox.known.unknownIn(answer);
   }
+  sameMarket(getMarket, market.symbol);
   const { text, suggestions } = parseSuggestions(withoutUnknown(answer, unknown));
   return { text: text || 'AI ไม่ได้ส่งคำตอบกลับมา ลองถามใหม่อีกครั้งครับ', suggestions: suggestions.filter((s) => !s.includes('[ตัดออก]')), removed: unknown };
 }

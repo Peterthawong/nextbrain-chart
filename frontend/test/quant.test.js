@@ -157,6 +157,29 @@ describe('tools', () => {
   });
 });
 
+describe('a switch to another market while the AI works', () => {
+  const btc = { ...market, symbol: 'binance:BTCUSDT' };
+
+  it('stops the tools: no zone of gold on the chart of bitcoin', async () => {
+    world();
+    let now = market;
+    const { call: use } = createToolbox({ getMarket: () => now });
+    const { order_blocks: [{ id }] } = await use('analyzeStructure');
+    now = btc;
+    await expect(use('drawZones', { ids: [id] })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(drawings).toEqual([]);
+  });
+
+  it('ends the question, also when the AI only writes its answer after the switch', async () => {
+    world(call('readCandles'), [{ text: 'ทองยังเป็นขาขึ้น' }]);
+    let now = market;
+    const onTool = ({ output }) => { if (output) now = btc; };
+    await expect(askQuant({
+      question: 'ทองเป็นอย่างไร', getMarket: () => now, onTool, config: { provider: 'gemini', models: {}, keys: { gemini: 'test' } },
+    })).rejects.toThrow('เปลี่ยนกราฟ');
+  });
+});
+
 describe('a question', () => {
   it('reaches the AI, and the tools answer it', async () => {
     const sent = world(call('analyzeStructure'), [{ text: 'โครงสร้างเป็นขาขึ้น\n[[SUGGESTIONS: ก | ข | ค]]' }]);
