@@ -34,8 +34,8 @@ describe('which day a market counts from', () => {
 });
 
 describe('key levels of gold, the day starting 17:00 New York', () => {
-  // Wednesday 16 Dec 2026, 08:30 New York: the trading day began Tuesday 17:00.
-  const until = ny(2026, 12, 16, 8, 30);
+  // Wednesday 16 Dec 2026, 09:00 New York (21:00 in Bangkok): the trading day began Tuesday 17:00.
+  const until = ny(2026, 12, 16, 9, 0);
   const from = ny(2026, 12, 4, 0);
   const marks = [
     { t: ny(2026, 12, 15, 16, 45), high: 150 }, // last candle of Tuesday's trading day
@@ -44,7 +44,8 @@ describe('key levels of gold, the day starting 17:00 New York', () => {
     { t: ny(2026, 12, 9, 12, 0), high: 300 }, { t: ny(2026, 12, 10, 9, 0), low: 20 }, // the week before
     { t: ny(2026, 12, 16, 0, 0), open: 123 }, // New York midnight
     { t: ny(2026, 12, 16, 3, 15), high: 180 }, { t: ny(2026, 12, 16, 4, 0), low: 90 }, // London
-    { t: ny(2026, 12, 16, 7, 30), high: 170 }, // NY AM, so far
+    { t: ny(2026, 12, 16, 7, 30), high: 175 }, // before NY AM
+    { t: ny(2026, 12, 16, 8, 45), high: 170 }, // NY AM, so far
   ];
   const out = levels(marks, { from, until });
 
@@ -64,15 +65,16 @@ describe('key levels of gold, the day starting 17:00 New York', () => {
     const today = Object.fromEntries(out.sessions.filter((s) => s.day === 'current').map((s) => [s.id, s]));
     expect(today.asia).toMatchObject({ state: 'done', from: ny(2026, 12, 15, 20, 0), to: ny(2026, 12, 16, 0, 0) });
     expect(today.london).toMatchObject({ state: 'done', high: 180, low: 90, from: ny(2026, 12, 16, 2, 0) });
-    expect(today.nyam).toMatchObject({ state: 'forming', high: 170 });
+    expect(today.nyam).toMatchObject({ state: 'forming', high: 170, from: ny(2026, 12, 16, 8, 30), to: ny(2026, 12, 16, 11, 0) });
+    expect(today.nqopen).toMatchObject({ name: 'NQ Open', state: 'upcoming', from: ny(2026, 12, 16, 9, 30), to: ny(2026, 12, 16, 11, 30) });
     expect(today.nylunch).toMatchObject({ state: 'upcoming', from: ny(2026, 12, 16, 12, 0) });
     expect(today.nylunch).not.toHaveProperty('high');
-    expect(out.sessions.filter((s) => s.day === 'previous').map((s) => s.id)).toEqual(['asia', 'london', 'nyam', 'nylunch', 'nypm']);
+    expect(out.sessions.filter((s) => s.day === 'previous').map((s) => s.id)).toEqual(['asia', 'london', 'nyam', 'nqopen', 'nylunch', 'nypm']);
   });
 
   it('counts a killzone as done the moment it ends, and not begun the moment it starts', () => {
-    const at10 = levels([], { from, until: ny(2026, 12, 16, 10, 0) }).sessions.filter((s) => s.day === 'current');
-    expect(at10.find((s) => s.id === 'nyam').state).toBe('done');
+    const at11 = levels([], { from, until: ny(2026, 12, 16, 11, 0) }).sessions.filter((s) => s.day === 'current');
+    expect(at11.find((s) => s.id === 'nyam').state).toBe('done');
     const at12 = levels([], { from, until: ny(2026, 12, 16, 12, 0) }).sessions.filter((s) => s.day === 'current');
     expect(at12.find((s) => s.id === 'nylunch').state).toBe('upcoming');
   });
@@ -113,7 +115,7 @@ describe('gold that also trades at the weekend (Hyperliquid)', () => {
     expect(saturday.previous_day).toMatchObject({ date: '2026-12-11', high: 150 });
     expect(saturday.previous_week).toMatchObject({ week_of: '2026-12-07', high: 300 });
     const today = saturday.sessions.filter((s) => s.day === 'current');
-    expect(today.map((s) => s.state)).toEqual(['upcoming', 'upcoming', 'upcoming', 'upcoming', 'upcoming']);
+    expect(today.map((s) => s.state)).toEqual(Array(6).fill('upcoming'));
     expect(today.find((s) => s.id === 'london').from).toBe(ny(2026, 12, 14, 2, 0));
   });
 });
@@ -130,6 +132,12 @@ describe('summer time in New York', () => {
 describe('the days New York changes its clock', () => {
   const london = (until, dayStart = 'ny17') => levels([], { from: until - 14 * 24 * HOUR, until, dayStart })
     .sessions.find((s) => s.day === 'current' && s.id === 'london');
+
+  it('keeps NY AM on the New York clock: 20:30 in Bangkok in winter, 19:30 in summer', () => {
+    const nyam = (until) => levels([], { from: until - 14 * 24 * HOUR, until }).sessions.find((s) => s.day === 'current' && s.id === 'nyam');
+    expect(nyam(Date.UTC(2026, 11, 16, 6, 0)).from).toBe(Date.UTC(2026, 11, 16, 13, 30));
+    expect(nyam(Date.UTC(2026, 6, 15, 6, 0)).from).toBe(Date.UTC(2026, 6, 15, 12, 30));
+  });
 
   it('is on winter time the Friday before, and summer time the Monday after', () => {
     expect(london(Date.UTC(2026, 2, 6, 14, 0)).from).toBe(Date.UTC(2026, 2, 6, 7, 0));

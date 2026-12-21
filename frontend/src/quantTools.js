@@ -33,7 +33,7 @@ export const TOOL_DEFS = [
   },
   {
     name: 'readKeyLevels',
-    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NY Lunch and NY PM of today and the previous trading day, each done, forming or upcoming, with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
+    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today and the previous trading day, each done, forming or upcoming, with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
     parameters: object({}),
   },
   {

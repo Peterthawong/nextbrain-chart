@@ -12,7 +12,8 @@
 export const KILLZONES = [
   { id: 'asia', name: 'Asia', from: 20 * 60, to: 24 * 60 },
   { id: 'london', name: 'London', from: 2 * 60, to: 5 * 60 },
-  { id: 'nyam', name: 'NY AM', from: 7 * 60, to: 10 * 60 },
+  { id: 'nyam', name: 'NY AM', from: 8 * 60 + 30, to: 11 * 60 },
+  { id: 'nqopen', name: 'NQ Open', from: 9 * 60 + 30, to: 11 * 60 + 30 }, // the cash open of the Nasdaq and its first two hours
   { id: 'nylunch', name: 'NY Lunch', from: 12 * 60, to: 13 * 60 },
   { id: 'nypm', name: 'NY PM', from: 13 * 60 + 30, to: 16 * 60 },
 ];

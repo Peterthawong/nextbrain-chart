@@ -146,7 +146,7 @@ describe('tools', () => {
     const out = await use('readKeyLevels');
     expect(out.day_start).toBe('17:00 New York');
     expect(out.previous_day.high).toMatchObject({ id: 'key:pdh', price: expect.any(Number), time: expect.stringMatching(/^2026-12-/) });
-    expect(out.killzones.map((k) => k.name)).toEqual(expect.arrayContaining(['Asia', 'London', 'NY AM', 'NY Lunch', 'NY PM']));
+    expect(out.killzones.map((k) => k.name)).toEqual(expect.arrayContaining(['Asia', 'London', 'NY AM', 'NQ Open', 'NY Lunch', 'NY PM']));
     const london = out.killzones.find((k) => k.name === 'London' && k.day === 'previous');
     expect(london).toMatchObject({ id: 'kz:london:prev', state: 'done', high: expect.any(Number) });
     expect(await use('drawZones', { ids: ['key:pdh', london.id] })).toEqual({ drawn: ['key:pdh', london.id] });
