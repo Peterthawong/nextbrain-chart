@@ -6,6 +6,7 @@
  */
 import { BinanceProvider } from '@luxalgo/vela/providers/binance';
 import { Mt5Provider } from './mt5Provider.js';
+import { mt5Base } from './mt5Bridge.js';
 import { getTopBarSlot } from './topBar.js';
 
 const KEY = 'vela.sourceMode';
@@ -32,9 +33,15 @@ export const MODES = {
       xau: { symbol: 'mt5:XAUUSDm' },
       eur: { symbol: 'mt5:EURUSDm' },
     },
-    providers: () => ({ mt5: () => new Mt5Provider() }),
+    providers: () => ({ mt5: () => new Mt5Provider({ apiBase: mt5Base() }) }),
   },
 };
+
+/** Switch the data source; the page reloads with it. */
+export function setMode(id) {
+  localStorage.setItem(KEY, id);
+  location.reload();
+}
 
 export function getMode() {
   const m = localStorage.getItem(KEY);
@@ -65,7 +72,7 @@ export function mountModeToggle(mode, { container = null } = {}) {
     b.title = id === 'binance' ? 'ข้อมูลคริปโต/ทองคำฟรีจาก Binance — ไม่ต้องติดตั้งอะไรเพิ่ม' : 'โหมด MetaTrader 5 (ต้องรัน backend บนเครื่องตัวเอง)';
     const on = id === mode;
     if (on) b.className = 'on';
-    b.onclick = () => { if (!on) { localStorage.setItem(KEY, id); location.reload(); } };
+    b.onclick = () => { if (!on) setMode(id); };
     box.append(b);
   }
   (container || getTopBarSlot()).append(box);

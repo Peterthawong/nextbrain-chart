@@ -51,7 +51,45 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Vela MT5 Bridge", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=list(config.BRIDGE_ORIGINS), allow_methods=["*"], allow_headers=["*"])
+
+
+class OnlyOurSite:
+    """Refuse any browser page but ours, by HTTP and by WebSocket.
+
+    CORS only stops another page from reading an answer: a form post still arrives, and WebSockets have no CORS
+    at all. So a request whose Origin is not ours ends here. A request with no Origin (the address bar, curl,
+    the bot) goes on. Chrome asks before a public page may reach this computer: our site gets a yes.
+    """
+
+    def __init__(self, app, origins):
+        self.app = app
+        self.origins = set(origins)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        headers = dict(scope.get("headers") or [])
+        origin = headers.get(b"origin")
+        if origin is not None and origin.decode("latin-1") not in self.origins:
+            if scope["type"] == "websocket":
+                return await send({"type": "websocket.close", "code": 1008})
+            body = b'{"detail":"origin not allowed"}'
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            return await send({"type": "http.response.body", "body": body})
+        if scope["type"] == "http" and scope["method"] == "OPTIONS" and headers.get(b"access-control-request-private-network") == b"true":
+            async def send_with_permission(message):
+                if message["type"] == "http.response.start":
+                    message = {**message, "headers": [*message.get("headers", []), (b"access-control-allow-private-network", b"true")]}
+                await send(message)
+            # Answered here, so it works the same with an older Starlette, which knows nothing of it.
+            rest = [(k, v) for k, v in scope["headers"] if k != b"access-control-request-private-network"]
+            return await self.app({**scope, "headers": rest}, receive, send_with_permission)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(OnlyOurSite, origins=config.BRIDGE_ORIGINS)  # added last: it runs first
 
 
 # ---------------------------------------------------------------- helpers

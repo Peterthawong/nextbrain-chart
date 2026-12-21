@@ -1,3 +1,5 @@
+import { wsBaseOf } from './mt5Bridge.js';
+
 /**
  * Custom Vela DataProvider backed by the FastAPI/MT5 bridge.
  *   getBars       -> GET  /api/history
@@ -7,8 +9,8 @@
 export class Mt5Provider {
   constructor({ apiBase = '', wsBase } = {}) {
     this.apiBase = apiBase.replace(/\/$/, '');
-    // Default to same-origin (works through the Vite proxy).
-    this.wsBase = wsBase ?? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+    // The bridge's own address when it has one; otherwise the page itself (the Vite proxy passes /ws on).
+    this.wsBase = wsBase ?? wsBaseOf(this.apiBase);
   }
 
   info() {

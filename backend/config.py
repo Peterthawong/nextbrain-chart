@@ -77,3 +77,15 @@ MT5_SERVER = os.environ.get("MT5_SERVER")
 
 MAX_HISTORY_BARS = 20000
 STREAM_POLL_SECONDS = 0.5
+
+
+# The browser pages that may read this bridge. It runs on the owner's computer, and any other page open in the
+# browser could otherwise read its prices and trades. Comma-separated; the default is our site and its dev server.
+_DEFAULT_BRIDGE_ORIGINS = (
+    "https://chart.nextbrainth.com",
+    "http://localhost:5173", "http://127.0.0.1:5173",  # npm run dev
+    "http://localhost:4173", "http://127.0.0.1:4173",  # npm run preview
+)
+BRIDGE_ORIGINS = tuple(
+    o.strip().rstrip("/") for o in os.environ.get("MT5_ALLOWED_ORIGINS", ",".join(_DEFAULT_BRIDGE_ORIGINS)).split(",") if o.strip()
+)
