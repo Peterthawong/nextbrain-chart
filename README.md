@@ -20,7 +20,7 @@ cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 ทดสอบ: <http://localhost:8000/api/health> → `{"connected":true,...}` และ
 <http://localhost:8000/api/history?symbol=XAUUSDm&timeframe=15&limit=5>
@@ -49,7 +49,9 @@ cd frontend
 npm install
 VITE_BACKEND=http://$(ip route show default | awk '{print $3}'):8000 npm run dev
 ```
-และอนุญาต port 8000 ใน Windows Firewall (inbound, Private network):
+กรณีนี้ (และเฉพาะกรณีนี้) ต้องเปิดตัวกลางให้เครื่องอื่นเรียกได้: รันด้วย `--host 0.0.0.0` และตั้ง env
+`MT5_ALLOW_LAN=1` กับ `MT5_ALLOWED_HOSTS=<windows-ip>:8000` ไม่อย่างนั้นตัวกลางจะปฏิเสธ (มันตอบเฉพาะเครื่องนี้)
+แล้วอนุญาต port 8000 ใน Windows Firewall (inbound, Private network):
 ```powershell
 New-NetFirewallRule -DisplayName "MT5 bridge 8000" -Direction Inbound -LocalPort 8000 -Protocol TCP -Action Allow
 ```
@@ -122,7 +124,7 @@ Timeframe รับได้ทั้งแบบ Vela (`1`,`15`,`60`,`240`,`1D`
 ### ทดสอบด้วย DEMO_MARKS (ตลาดปิด/ยังไม่มีเทรด)
 ```powershell
 $env:DEMO_MARKS = "1"
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 จะมีหมุดตัวอย่าง 6 จุด (BSL, SSL, Buy, TP, Sell, SL) วางบนแท่งสุดท้ายที่มีจริง จึงเห็นได้แม้วันเสาร์ เช็ค: `curl "http://localhost:8000/api/marks?symbol=USTECm&timeframe=15"`
 
@@ -185,7 +187,8 @@ npm run build        # ได้โฟลเดอร์ frontend/dist
 ตัวกลางยอมให้อ่านเฉพาะหน้าเว็บของเรา (`https://chart.nextbrainth.com` และ dev server ที่ localhost:5173 / 4173) ทั้ง HTTP และ WebSocket
 เว็บอื่นที่เปิดอยู่ในเบราว์เซอร์อ่านราคาและประวัติเทรดไม่ได้ เปลี่ยนรายการได้ด้วย env `MT5_ALLOWED_ORIGINS` (คั่นด้วย `,`)
 การเปิด `http://127.0.0.1:8000/api/health` จากแถบที่อยู่โดยตรงยังใช้ได้ตามเดิม
-ถ้าตัวกลางอยู่อีกเครื่อง ตั้ง `localStorage.nb_mt5_bridge = 'http://<ip>:8000'` (ต้องเพิ่มเข้า CSP ก่อนเปิด CSP_ENFORCE)
+ตัวกลางตอบเฉพาะเครื่องนี้ (อุปกรณ์อื่นใน Wi-Fi เดียวกันถูกปฏิเสธ) และเฉพาะชื่อของเครื่องนี้ (127.0.0.1, localhost)
+จึงกันเว็บที่แอบชี้ชื่อตัวเองมาที่เครื่องนี้ (DNS rebinding) ได้ด้วย ใช้ Chrome หรือ Edge (Safari อาจไม่ยอมให้เว็บ https เรียกเครื่องนี้)
 
 ## Drawings ถาวร (Persistent Drawings)
 - `persist: true` ของ Vela เก็บ state ทั้งหมดลง `localStorage` (key `vela-workspace`) รวม drawings ของแต่ละกราฟ (เส้น, กล่อง, Fib, Text) — รีเฟรชหรือปิดเบราว์เซอร์แล้วไม่หาย
@@ -212,7 +215,7 @@ npm run build        # ได้โฟลเดอร์ frontend/dist
 ```powershell
 $env:TELEGRAM_BOT_TOKEN = "123456:ABC..."
 $env:TELEGRAM_CHAT_ID   = "123456789"
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 ถ้าไม่ตั้งสองตัวนี้ ระบบข้ามการส่ง Telegram อย่างเงียบๆ (ยังมี Popup + เสียงบนหน้าเว็บ) ตัวแปรอื่น: `ALERTS_FILE` เปลี่ยนที่เก็บไฟล์
 

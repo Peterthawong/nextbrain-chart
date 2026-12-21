@@ -1,30 +1,18 @@
 /**
  * Where the MT5 bridge (backend/server.py) is, for the owner's MT5 mode (?pro=1).
  *
- * The bridge runs on the owner's own Windows computer next to the MT5 terminal. On our site the browser reaches
- * it at 127.0.0.1:8000; Chrome asks once whether the site may reach this computer. The dev server passes /api and
- * /ws on to it, so there it is the page itself. Another address (another computer at home) can be saved in
- * localStorage `nb_mt5_bridge`; the site's content policy allows only 127.0.0.1:8000, so it works until that is
- * enforced.
+ * The bridge runs on the owner's own Windows computer next to the MT5 terminal and answers only that computer.
+ * On our site (https) the browser reaches it at 127.0.0.1:8000; Chrome asks once whether the site may reach this
+ * computer. A dev server (http, opened by any name) passes /api and /ws on to it, so there it is the page itself.
  */
 
 export const LOCAL_BRIDGE = 'http://127.0.0.1:8000';
-const STORE_KEY = 'nb_mt5_bridge';
-const DEV_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 const here = () => (typeof location === 'undefined' ? undefined : location);
-const saved = () => { try { return localStorage.getItem(STORE_KEY); } catch { return null; } };
 
 /** The bridge's origin, or '' for the page itself. */
-export function mt5Base({ location: loc = here(), stored = saved() } = {}) {
-  if (stored) {
-    try {
-      const url = new URL(stored);
-      if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
-    } catch { /* not an address: use the default */ }
-  }
-  if (!loc) return '';
-  return DEV_HOSTS.has(loc.hostname) ? '' : LOCAL_BRIDGE;
+export function mt5Base({ location: loc = here() } = {}) {
+  return loc?.protocol === 'https:' ? LOCAL_BRIDGE : '';
 }
 
 /** The WebSocket origin that goes with an API origin ('' = the page itself). */

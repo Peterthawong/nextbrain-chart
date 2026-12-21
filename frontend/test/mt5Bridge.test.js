@@ -11,22 +11,19 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('where the MT5 bridge is', () => {
   it('is the bridge on this computer, when the owner opens our site', () => {
-    expect(mt5Base({ location: SITE, stored: null })).toBe(LOCAL_BRIDGE);
+    expect(mt5Base({ location: SITE })).toBe(LOCAL_BRIDGE);
     expect(LOCAL_BRIDGE).toBe('http://127.0.0.1:8000');
   });
 
-  it('is the dev server itself, which passes /api on to the bridge', () => {
-    expect(mt5Base({ location: DEV, stored: null })).toBe('');
-    expect(mt5Base({ location: { ...DEV, hostname: '127.0.0.1' }, stored: null })).toBe('');
-  });
-
-  it('is the address the owner saved, when it is a web address', () => {
-    expect(mt5Base({ location: SITE, stored: 'http://192.168.1.20:8000/' })).toBe('http://192.168.1.20:8000');
-    for (const bad of ['javascript:alert(1)', 'ftp://x', 'not a url', '']) expect(mt5Base({ location: SITE, stored: bad })).toBe(LOCAL_BRIDGE);
+  it('is the dev server itself, which passes /api on to the bridge, however it is opened', () => {
+    expect(mt5Base({ location: DEV })).toBe('');
+    expect(mt5Base({ location: { ...DEV, hostname: '127.0.0.1' } })).toBe('');
+    expect(mt5Base({ location: { hostname: '192.168.1.5', host: '192.168.1.5:5173', protocol: 'http:' } })).toBe(''); // a phone on the Wi-Fi
+    expect(mt5Base({ location: { hostname: '[::1]', host: '[::1]:5173', protocol: 'http:' } })).toBe('');
   });
 
   it('is the page itself where there is no page, as in tests', () => {
-    expect(mt5Base({ location: undefined, stored: null })).toBe('');
+    expect(mt5Base({ location: undefined })).toBe('');
   });
 
   it('streams from the same place it reads from', () => {
