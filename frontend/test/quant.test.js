@@ -194,6 +194,26 @@ describe('a switch to another market while the AI works', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('does not ask the AI at all when the chart switched while the first price loaded', async () => {
+    const sent = world();
+    let now = market;
+    const fetchBoth = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).includes('hyperliquid')) now = btc;
+      return fetchBoth(url, init);
+    }));
+    await expect(askQuant({
+      question: 'ทองเป็นอย่างไร', getMarket: () => now, config: { provider: 'gemini', models: {}, keys: { gemini: 'test' } },
+    })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('stops a tool that fails after the switch, instead of handing its error to the AI', async () => {
+    let now = market;
+    vi.stubGlobal('fetch', vi.fn(async () => { now = btc; return new Response('[]'); }));
+    await expect(createToolbox({ getMarket: () => now }).call('readCandles')).rejects.toThrow('เปลี่ยนกราฟ');
+  });
+
   it('ends the question, also when the AI only writes its answer after the switch', async () => {
     world(call('readCandles'), [{ text: 'ทองยังเป็นขาขึ้น' }]);
     let now = market;

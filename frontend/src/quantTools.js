@@ -309,6 +309,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         return output;
       } catch (err) {
         if (err?.name === 'MarketChanged') throw err;
+        sameMarket(getMarket, symbol); // a failure after the switch: stop rather than let the AI try again
         const error = err?.message || String(err);
         onTool?.({ id, title, input, error });
         return { error };

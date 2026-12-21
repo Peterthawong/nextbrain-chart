@@ -431,6 +431,7 @@ export async function askQuant({ question, history = [], getMarket, config, onTo
   const toolbox = createToolbox({ getMarket, onTool });
   // Read first, ask second: without one real price there is nothing to hold the answer against.
   const price = (await getCandles({ limit: 1 })).at(-1)?.close;
+  sameMarket(getMarket, market.symbol);
   if (!Number.isFinite(price)) throw new Error('อ่านราคาจากแหล่งข้อมูลไม่ได้ ลองใหม่อีกครั้งครับ');
   toolbox.known.addExact(price);
   const earlier = history.slice(-6);
