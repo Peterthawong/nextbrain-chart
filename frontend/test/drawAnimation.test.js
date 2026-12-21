@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { animateDrawing } from '../src/drawAnimation.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { animateDrawing, nextFrame } from '../src/drawAnimation.js';
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const T0 = Date.UTC(2026, 11, 21, 7);
 const HOUR = 3_600_000;
@@ -90,5 +92,50 @@ describe('drawing as if by hand', () => {
     const chart = fakeChart(box);
     expect(await animateDrawing({ chart, id: 'd1', reducedMotion: () => true, ...clock() })).toBe(true);
     expect(chart.shown).toEqual([]);
+  });
+
+  it('stops the moment the drawing is removed, and never shows it again', async () => {
+    const box = { id: 'd1', type: 'box', anchors: [{ time: T0, price: 1 }, { time: T0 + HOUR, price: 2 }] };
+    const chart = fakeChart(box);
+    let present = true;
+    chart.drawings.all = () => (present ? [box] : []);
+    let frames = 0;
+    const tick = clock();
+    const frame = async () => { frames += 1; if (frames === 2) present = false; };
+    expect(await animateDrawing({ chart, id: 'd1', ms: 1000, frame, now: tick.now })).toBe(false);
+    expect(chart.shown.slice(0, 2).every((docs) => docs?.[0]?.id === 'd1')).toBe(true); // shown before it was removed
+    expect(chart.shown.slice(2)).toEqual([null]); // and nothing of it after
+  });
+
+  it('still puts the real drawing back when the crosshair fails to move away', async () => {
+    const box = { id: 'd1', type: 'box', anchors: [{ time: T0, price: 1 }, { time: T0 + HOUR, price: 2 }] };
+    const chart = fakeChart(box);
+    chart.renderer.setExternalCrosshair = (time) => { if (time == null) throw new Error('crosshair'); };
+    expect(await animateDrawing({ chart, id: 'd1', ms: 200, ...clock() })).toBe(true);
+    expect(chart.shown.at(-1)).toBeNull();
+  });
+
+  it('still hides the zones again during a replay when the crosshair fails to move away', async () => {
+    const box = { id: 'd1', type: 'box', anchors: [{ time: T0, price: 1 }, { time: T0 + HOUR, price: 2 }] };
+    const chart = fakeChart(box);
+    chart.renderer.setExternalCrosshair = (time) => { if (time == null) throw new Error('crosshair'); };
+    let hidden = 0;
+    expect(await animateDrawing({ chart, id: 'd1', ms: 200, replaying: () => true, rehide: () => { hidden += 1; }, ...clock() })).toBe(false);
+    expect(hidden).toBe(1);
+  });
+
+  it('reports the first failure, not one from putting things back', async () => {
+    const box = { id: 'd1', type: 'box', anchors: [{ time: T0, price: 1 }, { time: T0 + HOUR, price: 2 }] };
+    const chart = fakeChart(box);
+    chart.drawings.setExternalDrag = (docs) => { throw new Error(docs ? 'frame' : 'reset'); };
+    await expect(animateDrawing({ chart, id: 'd1', ms: 200, ...clock() })).rejects.toThrow('frame');
+    expect(chart.cross.at(-1)).toBeNull();
+  });
+
+  it('leaves no timer behind once a frame was painted', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb) => { cb(0); return 1; });
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    await nextFrame();
+    expect(cleared).toHaveBeenCalled();
   });
 });

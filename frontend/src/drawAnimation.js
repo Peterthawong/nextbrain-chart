@@ -12,10 +12,12 @@ export const DRAW_MS = 600;
 const TWO_POINTS = new Set(['box', 'trendline', 'callout']);
 
 /** The next painted frame, or 50 ms: a background tab paints none, and the answer must not wait for it. */
-const nextFrame = () => new Promise((resolve) => {
-  setTimeout(resolve, 50);
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+export const nextFrame = () => new Promise((resolve) => {
+  const timer = setTimeout(resolve, 50);
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
 });
+/** Putting things back must go on even when one step of it fails. */
+const attempt = (fn) => { try { fn(); } catch (err) { console.warn('drawAnimation:', err); } };
 const clockNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const prefersLessMotion = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
@@ -36,7 +38,7 @@ const between = (p, q, t) => ({
  * @param {() => boolean} [o.stop] checked every frame: true ends it at once
  * @param {() => boolean} [o.replaying] a replay hides AI drawings through the same seam
  * @param {() => void} [o.rehide] hides them again when the animation ends during a replay
- * @returns {Promise<boolean>} false when stopped
+ * @returns {Promise<boolean>} false when stopped, replaying or removed
  */
 export async function animateDrawing({
   chart, id, ms = DRAW_MS, from, stop = () => false, replaying = () => false, rehide = () => {},
@@ -56,16 +58,16 @@ export async function animateDrawing({
 
   const show = (anchors, visible = true) => chart.drawings.setExternalDrag([{ ...doc, anchors, ...(visible ? {} : { visible: false }) }]);
   const finish = () => {
-    crosshair(null);
-    if (replaying()) rehide();
-    else chart.drawings.setExternalDrag(null);
+    attempt(() => crosshair(null));
+    attempt(() => (replaying() ? rehide() : chart.drawings.setExternalDrag(null)));
   };
+  const gone = () => !chart.drawings.all().some((d) => d.id === id); // cleared meanwhile: never show it again
 
   const t0 = now();
   let elapsed = 0; // the first frame shows the very start
   try {
     for (;;) {
-      if (stop() || replaying()) return false;
+      if (stop() || replaying() || gone()) return false;
       if (elapsed < travel) {
         const at = between(origin, start, ease(elapsed / travel));
         crosshair(at.time, at.price);

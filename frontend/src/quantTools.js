@@ -5,7 +5,7 @@
  * the tools returned in this conversation or the user typed. It has no tool for entries, stops or targets.
  */
 import {
-  AI_INDICATOR_TYPES, addIndicator, addZone, animateAiDrawing, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, listAiDrawings, proposeWatch, refuseDuringReplay,
+  AI_INDICATOR_TYPES, activeCell, addIndicator, addZone, animateAiDrawing, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, isReplaying, listAiDrawings, proposeWatch, refuseDuringReplay,
 } from './aiTools.js';
 import { closedCandles } from './localAlerts.js';
 import { tfToMs } from './marketData.js';
@@ -188,6 +188,11 @@ export function sameMarket(getMarket, symbol) {
  */
 export function createToolbox({ getMarket, onTool, signal, known = new KnownPrices() }) {
   const { symbol } = getMarket();
+  /** Stop always ends the question, whatever reason it was given. */
+  const stopped = () => {
+    const reason = signal?.reason;
+    return reason?.name === 'AbortError' ? reason : Object.assign(new Error(typeof reason === 'string' ? reason : 'Aborted'), { name: 'AbortError' });
+  };
   const zones = new Map(); // id -> drawing, from the latest analysis of each timeframe
   let calls = 0;
   let title = ''; // of the use in progress; the model's calls run one after the other
@@ -278,6 +283,8 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
 
     async drawZones({ ids }) {
       const tf = String(getMarket().timeframe);
+      const cell = activeCell() ?? undefined; // the chart asked about, even if the user clicks another one meanwhile
+      const on = { cell };
       const wanted = [...new Set([].concat(ids ?? []).map((id) => (String(id).includes(':') ? String(id) : `${tf}:${id}`)))].slice(0, 6);
       const missing = wanted.filter((id) => !zones.has(id));
       if (!wanted.length || missing.length) throw new Error(`Unknown ids: ${missing.join(', ') || 'none given'}. Call analyzeStructure first and use its ids.`);
@@ -286,28 +293,41 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
       const already = [];
       const otherTimeframe = [];
       const mine = [];
-      let clearedByUser = false;
+      let why = null; // why it stopped early
+      // Drawing takes time now: Stop, a replay, a cleared chart or another market may come between two drawings.
+      const interrupted = () => {
+        sameMarket(getMarket, symbol);
+        if (signal?.aborted) throw stopped();
+        if (isReplaying(cell)) return 'replay';
+        const onChart = new Set(listAiDrawings(on).map((d) => d.id));
+        return mine.some((d) => !onChart.has(d)) ? 'cleared' : null;
+      };
       for (const id of wanted) {
-        sameMarket(getMarket, symbol); // drawing takes time now: the chart may have moved on since the last one
-        if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
-        const onChart = new Set(listAiDrawings().map((d) => d.id));
-        if (mine.some((d) => !onChart.has(d))) { clearedByUser = true; break; } // "clear AI zones" was pressed meanwhile
+        why = interrupted();
+        if (why) break;
         const { tf: from, drawing } = zones.get(id);
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
         if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
-        const earlier = listAiDrawings().filter((d) => d.type === drawing.type && d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
+        const earlier = listAiDrawings(on).filter((d) => d.type === drawing.type && d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
         const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
         const killzone = !from && drawing.type === 'box';
         if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
-        if (earlier.length) clearAiDrawings(earlier.map((d) => d.id)); // a killzone that grew since: replace it
-        const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
+        if (earlier.length) clearAiDrawings(earlier.map((d) => d.id), on); // a killzone that grew since: replace it
+        const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn, cell });
         mine.push(added.id);
         drawn.push(id);
-        cursor = (await animateAiDrawing(added.id, { from: cursor, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol })) ?? cursor;
+        cursor = (await animateAiDrawing(added.id, { from: cursor, cell, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol })) ?? cursor;
       }
-      note(clearedByUser ? 'หยุดวาด เพราะผู้ใช้ล้างโซน' : drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
-      return { drawn, ...(clearedByUser ? { cleared_by_user: true } : {}), ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}) };
+      why ??= interrupted(); // the last drawing too
+      note(why === 'cleared' ? 'หยุดวาด เพราะผู้ใช้ล้างโซน' : why === 'replay' ? 'หยุดวาด เพราะเริ่ม Replay' : drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
+      return {
+        drawn,
+        ...(why === 'cleared' ? { cleared_by_user: true } : {}),
+        ...(why === 'replay' ? { stopped_for_replay: true } : {}),
+        ...(already.length ? { already_on_chart: already } : {}),
+        ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}),
+      };
     },
 
     drawLevel({ price, label }) {
@@ -376,11 +396,13 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
         if (!Object.hasOwn(run, name)) throw new Error(`Unknown tool: ${name}`);
         refuseDuringReplay(); // one may have started since the question
         const output = await run[name](input);
+        if (signal?.aborted) throw stopped(); // pressed while the tool ran: it must not show as done
         sameMarket(getMarket, symbol); // the data came back while the chart moved on: the AI must not get it
         onTool?.({ id, title, input, output });
         return output;
       } catch (err) {
         if (err?.name === 'MarketChanged' || err?.name === 'AbortError') throw err; // both end the question
+        if (signal?.aborted) throw stopped();
         sameMarket(getMarket, symbol); // a failure after the switch: stop rather than let the AI try again
         const error = err?.message || String(err);
         onTool?.({ id, title, input, error });

@@ -37,6 +37,11 @@ function chartOf(cell) {
 const defaultProvider = () => (getMode() === 'mt5' ? 'mt5' : 'binance');
 const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 
+/** The active chart's cell, to keep working on that chart when the user clicks another; null on a single chart. */
+export function activeCell() {
+  return ws?.active?.id ?? null;
+}
+
 /** Whether a chart is replaying the past. */
 export function isReplaying(cell) {
   return Boolean(ws && chartOf(cell).replay?.state.active);
@@ -362,7 +367,11 @@ export async function animateAiDrawing(id, { from, stop, cell } = {}) {
   if (typeof requestAnimationFrame !== 'function' || globalThis.document?.hidden) return null; // nobody would see it
   const chart = chartOf(cell); // this chart throughout, even if another one becomes active meanwhile
   const doc = chart.drawings.all().find((d) => d.id === id);
-  await animateDrawing({ chart, id, from, stop, replaying: () => Boolean(chart.replay?.state.active), rehide: () => hideZonesOn(chart) });
+  try {
+    await animateDrawing({ chart, id, from, stop, replaying: () => Boolean(chart.replay?.state.active), rehide: () => hideZonesOn(chart) });
+  } catch (err) {
+    console.warn('animateAiDrawing:', err); // only the show failed: the drawing itself is on the chart
+  }
   const last = doc?.anchors?.at(TWO_POINT_TYPES.has(doc.type) ? 1 : 0);
   return last && Number.isFinite(last.time) ? { time: last.time, price: last.price > 0 ? last.price : null } : null;
 }

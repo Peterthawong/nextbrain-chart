@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AI_GROUP_ID, initAiTools } from '../src/aiTools.js';
+import { AI_GROUP_ID, inferZoneTone, initAiTools } from '../src/aiTools.js';
 import { askQuant } from '../src/quantAgent.js';
 import { KnownPrices, TOOL_DEFS, clockTime, createToolbox, withoutUnknown } from '../src/quantTools.js';
 
@@ -363,9 +363,98 @@ describe('tools', () => {
     original.drawings.setExternalDrag = (docs) => { lastShown = docs; };
     const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
     await use('readKeyLevels');
-    await use('drawZones', { ids: ['kz:london:prev'] }).catch(() => {});
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: ['kz:london:prev'] });
     expect(lastShown?.length).toBeGreaterThan(0);
     expect(lastShown.every((d) => d.visible === false)).toBe(true);
+  });
+
+  it('draw no more once a replay started meanwhile', async () => {
+    world();
+    animating(() => { chart.replay.state = { active: true, cursorTime: NOW }; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl', 'kz:london:prev'] })).toMatchObject({ drawn: ['key:pdh'], stopped_for_replay: true });
+    expect(drawings).toHaveLength(1);
+  });
+
+  it('keep drawing on the chart it started on, when another chart of the same market becomes active', async () => {
+    world();
+    let other = [];
+    const second = {
+      ...chart,
+      drawings: { ...chart.drawings, add: (type, init) => { const d = { id: `e${other.length}`, type, ...init }; other.push(d); return d; }, all: () => other, removeMany: (ids) => { other = other.filter((d) => !ids.includes(d.id)); } },
+    };
+    const cells = { a: { id: 'a', chart }, b: { id: 'b', chart: second } };
+    let active = cells.a;
+    initAiTools({ get active() { return active; }, cell: (id) => cells[id] });
+    animating(() => { active = cells.b; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh', 'key:pdl'] });
+    expect(drawings).toHaveLength(2);
+    expect(other).toHaveLength(0);
+  });
+
+  it('say the zone was cleared, when the user clears the only one while it is being drawn', async () => {
+    world();
+    animating(() => { drawings.length = 0; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh'] })).toMatchObject({ drawn: ['key:pdh'], cleared_by_user: true });
+  });
+
+  it('end the question when the user presses Stop during the only drawing', async () => {
+    world();
+    const stop = new AbortController();
+    animating(() => stop.abort());
+    const seen = [];
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }), signal: stop.signal, onTool: (t) => seen.push(t) });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh'] })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen.at(-1).output).toBeUndefined(); // it never said the zone was drawn
+  });
+
+  it('end the question when it was stopped with a reason of its own', async () => {
+    world();
+    const stop = new AbortController();
+    animating(() => stop.abort('closed the panel'));
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }), signal: stop.signal });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('end the question when Stop comes while any tool is fetching, not show it as done', async () => {
+    world();
+    const stop = new AbortController();
+    const fetched = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...args) => { stop.abort(); return fetched(...args); });
+    const seen = [];
+    const { call: use } = createToolbox({ getMarket: () => market, signal: stop.signal, onTool: (t) => seen.push(t) });
+    await expect(use('readKeyLevels')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen.some((t) => t.output || t.error)).toBe(false);
+  });
+
+  it('end the question when Stop makes a tool fail with a reason of its own', async () => {
+    world();
+    const stop = new AbortController();
+    vi.stubGlobal('fetch', async () => { stop.abort('closed the panel'); throw new Error('closed the panel'); });
+    const { call: use } = createToolbox({ getMarket: () => market, signal: stop.signal });
+    await expect(use('readKeyLevels')).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('report the zones as drawn even when showing them being drawn fails', async () => {
+    world();
+    animating();
+    chart.drawings.setExternalDrag = () => { throw new Error('seam'); };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh', 'key:pdl'] });
+  });
+
+  it('colour only killzones orange', () => {
+    expect(inferZoneTone('London KZ')).toEqual(inferZoneTone('NY AM Killzone'));
+    for (const label of ['PDH 3711.6', 'PWL 3600', 'NY Midnight Open 3650']) expect(inferZoneTone(label)).not.toEqual(inferZoneTone('London KZ'));
   });
 
   it('do nothing once a replay started', async () => {
