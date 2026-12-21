@@ -91,15 +91,16 @@ export function keyLevels({ hours: allHours, quarters: allQuarters, until, daySt
   const quarters = allQuarters.filter(counts);
   const now = tradingDate(until - 1, dayStart);
   // At the weekend gold looks ahead to Monday: yesterday is Friday, last week the one that just closed.
-  const today = dayStart !== 'utc0' && isWeekend(now) ? addDays(mondayOf(now), 7) : now;
+  const weekend = dayStart !== 'utc0' && isWeekend(now);
+  const today = weekend ? addDays(mondayOf(now), 7) : now;
   const [yesterday, dayCandles] = before(hours, (t) => tradingDate(t, dayStart), today);
   const [lastWeek, weekCandles] = before(hours, (t) => mondayOf(tradingDate(t, dayStart)), mondayOf(today));
 
   const midnight = nyInstant(nyClock(until - 1).date, 0);
-  const first = quarters.find((c) => c.time >= midnight && c.time < midnight + 15 * 60_000);
+  const first = !weekend && quarters.find((c) => c.time >= midnight && c.time < midnight + 15 * 60_000);
 
   const sessions = [];
-  for (const [day, date] of [['previous', yesterday], ['current', today]]) {
+  for (const [day, date] of [['previous', yesterday], [weekend ? 'next' : 'current', today]]) {
     if (!date || (dayStart !== 'utc0' && isWeekend(date))) continue;
     for (const kz of KILLZONES) {
       const nyDate = kz.from >= DAY_START_NY ? addDays(date, -1) : date;

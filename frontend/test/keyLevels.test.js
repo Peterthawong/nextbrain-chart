@@ -103,6 +103,12 @@ describe('gold that also trades at the weekend (Hyperliquid)', () => {
     expect(out.previous_week).toMatchObject({ high: 300, low: 60 });
   });
 
+  it('has no midnight open once Friday 17:00 has passed', () => {
+    const friday = levels([{ t: ny(2026, 12, 11, 0, 0), open: 123 }], { from: ny(2026, 12, 1, 0), until: ny(2026, 12, 11, 17, 15) });
+    expect(friday.previous_day).toMatchObject({ date: '2026-12-11' });
+    expect(friday.midnight_open).toBeNull();
+  });
+
   it('has no killzones at the weekend', () => {
     const previous = out.sessions.filter((s) => s.day === 'previous');
     expect(previous.find((s) => s.id === 'london')).toMatchObject({ from: ny(2026, 12, 11, 2, 0), state: 'done', high: 101 });
@@ -114,9 +120,11 @@ describe('gold that also trades at the weekend (Hyperliquid)', () => {
     ], { from: ny(2026, 11, 25, 0), until: ny(2026, 12, 12, 12, 0) });
     expect(saturday.previous_day).toMatchObject({ date: '2026-12-11', high: 150 });
     expect(saturday.previous_week).toMatchObject({ week_of: '2026-12-07', high: 300 });
-    const today = saturday.sessions.filter((s) => s.day === 'current');
-    expect(today.map((s) => s.state)).toEqual(Array(6).fill('upcoming'));
-    expect(today.find((s) => s.id === 'london').from).toBe(ny(2026, 12, 14, 2, 0));
+    expect(saturday.sessions.filter((s) => s.day === 'current')).toEqual([]);
+    const monday = saturday.sessions.filter((s) => s.day === 'next');
+    expect(monday.map((s) => s.state)).toEqual(Array(6).fill('upcoming'));
+    expect(monday.find((s) => s.id === 'london').from).toBe(ny(2026, 12, 14, 2, 0));
+    expect(saturday.midnight_open).toBeNull();
   });
 });
 

@@ -171,20 +171,32 @@ describe('tools', () => {
     let now = market;
     const fetchCandles = globalThis.fetch;
     vi.stubGlobal('fetch', vi.fn(async (...args) => { now = { ...market, symbol: 'binance:BTCUSDT' }; return fetchCandles(...args); }));
-    const out = await createToolbox({ getMarket: () => now }).call('readKeyLevels').catch(() => ({ stopped: true }));
-    expect(out.day_start).not.toBe('00:00 UTC');
+    const out = await createToolbox({ getMarket: () => now }).call('readKeyLevels').catch((err) => ({ stopped: err.name }));
+    expect(out.day_start ?? out.stopped).toMatch(/^(17:00 New York|MarketChanged)$/); // MarketChanged once PR 14 is in
+  });
+
+  it('replace nothing but a killzone: a level or an engine zone already drawn stays as it is', async () => {
+    world();
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    await use('drawZones', { ids: ['key:pdh'] });
+    drawings[0].anchors[0] = { ...drawings[0].anchors[0], price: drawings[0].anchors[0].price + 1 };
+    expect(await use('drawZones', { ids: ['key:pdh'] })).toMatchObject({ drawn: [], already_on_chart: ['key:pdh'] });
+    expect(drawings).toHaveLength(1);
   });
 
   it('redraw a killzone that grew since it was drawn, in place of the old box', async () => {
     world();
     const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
     await use('readKeyLevels');
-    await use('drawZones', { ids: ['kz:london:prev'] });
-    const low = drawings[0].anchors[1].price;
-    drawings[0].anchors[1] = { ...drawings[0].anchors[1], price: low + 5 }; // as drawn while it was forming
+    const { order_blocks: [{ id: ob }] } = await use('analyzeStructure', { timeframe: '60' });
+    await use('drawZones', { ids: ['key:pdh', ob, 'kz:london:prev'] });
+    const box = () => drawings.find((d) => d.type === 'box');
+    const low = box().anchors[1].price;
+    box().anchors[1] = { ...box().anchors[1], price: low + 5 }; // as drawn while it was forming
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
-    expect(drawings).toHaveLength(1);
-    expect(drawings[0].anchors[1].price).toBe(low);
+    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'hline', 'orderblock']);
+    expect(box().anchors[1].price).toBe(low);
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: [], already_on_chart: ['kz:london:prev'] });
   });
 

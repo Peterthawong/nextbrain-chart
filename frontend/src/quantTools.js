@@ -33,7 +33,7 @@ export const TOOL_DEFS = [
   },
   {
     name: 'readKeyLevels',
-    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today and the previous trading day, each done, forming or upcoming, with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
+    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today (or, at the weekend for gold, next Monday) and the previous trading day, each done, forming or upcoming, with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
     parameters: object({}),
   },
   {
@@ -266,7 +266,8 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
         const earlier = listAiDrawings().filter((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
         const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
-        if (earlier.some(same)) { already.push(id); continue; }
+        const killzone = !from && drawing.type === 'box';
+        if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
         if (earlier.length) clearAiDrawings(earlier.map((d) => d.id)); // a killzone that grew since: replace it
         addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
         drawn.push(id);
