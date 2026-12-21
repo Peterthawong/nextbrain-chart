@@ -49,7 +49,7 @@ beforeEach(() => {
     market, replay: { state: { active: false } }, getVisibleRange: () => ({ to: NOW }),
     drawings: {
       add: (type, init) => { const d = { id: `d${drawings.length}`, type, ...init }; drawings.push(d); return d; },
-      all: () => drawings, update: () => {}, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
+      all: () => drawings, update: () => {}, removeMany: (ids) => { drawings = drawings.filter((d) => !ids.includes(d.id)); }, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
     },
   };
   initAiTools({ active: { chart } });
@@ -152,6 +152,66 @@ describe('tools', () => {
     const onTool = vi.fn();
     await createToolbox({ getMarket: () => market, onTool }).call('drawLevel', { price: 1, label: 'x' });
     expect(onTool).toHaveBeenLastCalledWith({ id: 1, title: 'ตีเส้น', input: { price: 1, label: 'x' }, error: expect.stringMatching(/not a price/) });
+  });
+
+  it('give key levels and killzones that the AI can draw and quote', async () => {
+    world();
+    const { call: use, known } = createToolbox({ getMarket: () => market });
+    const out = await use('readKeyLevels');
+    expect(out.day_start).toBe('17:00 New York');
+    expect(out.previous_day.high).toMatchObject({ id: 'key:pdh', price: expect.any(Number), time: expect.stringMatching(/^2026-12-/) });
+    expect(out.killzones.map((k) => k.name)).toEqual(expect.arrayContaining(['Asia', 'London', 'NY AM', 'NQ Open', 'NY Lunch', 'NY PM']));
+    const london = out.killzones.find((k) => k.name === 'London' && k.day === 'previous');
+    expect(london).toMatchObject({ id: 'kz:london:prev', state: 'done', high: expect.any(Number) });
+    expect(await use('drawZones', { ids: ['key:pdh', london.id] })).toEqual({ drawn: ['key:pdh', london.id] });
+    expect(drawings.map((d) => d.type)).toEqual(['hline', 'box']);
+    expect(drawings[0].anchors[0].price).toBe(out.previous_day.high.price);
+    expect([out.previous_day.high.price, london.high, london.low].every((p) => known.has(p))).toBe(true);
+  });
+
+  it('draw killzones only where a candle is shorter than the killzone', async () => {
+    world();
+    let timeframe = '240';
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['kz:london:prev', 'key:pdh'] })).toMatchObject({ drawn: ['key:pdh'], not_drawn: ['kz:london:prev'] });
+    timeframe = '60';
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
+    expect(drawings.at(-1).type).toBe('box');
+  });
+
+  it('never work out gold with the day of crypto when the chart switches meanwhile', async () => {
+    world();
+    let now = market;
+    const fetchCandles = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (...args) => { now = { ...market, symbol: 'binance:BTCUSDT' }; return fetchCandles(...args); }));
+    const out = await createToolbox({ getMarket: () => now }).call('readKeyLevels').catch((err) => ({ stopped: err.name }));
+    expect(out.day_start ?? out.stopped).toMatch(/^(17:00 New York|MarketChanged)$/); // MarketChanged once PR 14 is in
+  });
+
+  it('replace nothing but a killzone: a level or an engine zone already drawn stays as it is', async () => {
+    world();
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    await use('drawZones', { ids: ['key:pdh'] });
+    drawings[0].anchors[0] = { ...drawings[0].anchors[0], price: drawings[0].anchors[0].price + 1 };
+    expect(await use('drawZones', { ids: ['key:pdh'] })).toMatchObject({ drawn: [], already_on_chart: ['key:pdh'] });
+    expect(drawings).toHaveLength(1);
+  });
+
+  it('redraw a killzone that grew since it was drawn, in place of the old box', async () => {
+    world();
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    const { order_blocks: [{ id: ob }] } = await use('analyzeStructure', { timeframe: '60' });
+    await use('drawZones', { ids: ['key:pdh', ob, 'kz:london:prev'] });
+    const box = () => drawings.find((d) => d.type === 'box');
+    const low = box().anchors[1].price;
+    box().anchors[1] = { ...box().anchors[1], price: low + 5 }; // as drawn while it was forming
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
+    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'hline', 'orderblock']);
+    expect(box().anchors[1].price).toBe(low);
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: [], already_on_chart: ['kz:london:prev'] });
   });
 
   it('do nothing once a replay started', async () => {

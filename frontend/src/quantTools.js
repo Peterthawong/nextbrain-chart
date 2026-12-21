@@ -9,9 +9,12 @@ import {
 } from './aiTools.js';
 import { closedCandles } from './localAlerts.js';
 import { tfToMs } from './marketData.js';
+import { dayStartFor, keyLevels } from './keyLevels.js';
 import { analyzeCandles, toDrawing } from './smcEngine.js';
 
 const TIMEFRAMES = ['1', '5', '15', '30', '60', '240', '1D', '1W'];
+const INTRADAY = TIMEFRAMES.slice(0, 6); // key levels show on these
+const SHORT = TIMEFRAMES.slice(0, 5); // killzones: on a 4h chart one would be a sliver of a candle
 const ENGINE_CANDLES = 300;
 const RECENT = { structure: 6, fvgs: 8, order_blocks: 8, liquidity_sweeps: 6 };
 const ID_PREFIX = { structure: 'st', fvgs: 'fvg', order_blocks: 'ob', liquidity_sweeps: 'sw' };
@@ -29,9 +32,14 @@ export const TOOL_DEFS = [
     parameters: object({ timeframe }),
   },
   {
+    name: 'readKeyLevels',
+    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today (or, at the weekend for gold, next Monday) and the previous trading day, each done, forming or upcoming, with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
+    parameters: object({}),
+  },
+  {
     name: 'drawZones',
-    description: 'Draw items from analyzeStructure on the chart, by id. Pick the few that matter for the question.',
-    parameters: object({ ids: { type: 'array', items: { type: 'string' }, description: 'Ids such as "ob3" or "15:fvg2", exactly as analyzeStructure returned them. At most 6.' } }, ['ids']),
+    description: 'Draw items from analyzeStructure or readKeyLevels on the chart, by id. Pick the few that matter for the question.',
+    parameters: object({ ids: { type: 'array', items: { type: 'string' }, description: 'Ids such as "ob3", "15:fvg2", "key:pdh" or "kz:london", exactly as the tools returned them. At most 6.' } }, ['ids']),
   },
   {
     name: 'drawLevel',
@@ -153,7 +161,7 @@ export function withoutUnknown(answer, unknown) {
 }
 
 const TITLES = {
-  analyzeStructure: 'คำนวณโครงสร้าง', drawZones: 'วาดโซน', drawLevel: 'ตีเส้น', readCandles: 'อ่านราคา',
+  analyzeStructure: 'คำนวณโครงสร้าง', readKeyLevels: 'หาระดับสำคัญ', drawZones: 'วาดโซน', drawLevel: 'ตีเส้น', readCandles: 'อ่านราคา',
   readIndicators: 'อ่านอินดิเคเตอร์', showIndicator: 'เปิดอินดิเคเตอร์', clearMine: 'ลบสิ่งที่ AI ใส่', proposeWatch: 'เตรียมแจ้งเตือน',
 };
 
@@ -218,6 +226,39 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
       return out;
     },
 
+    async readKeyLevels() {
+      const dayStart = dayStartFor(getMarket().symbol); // before the wait: the chart may move on meanwhile
+      const [hours, quarters] = await Promise.all([
+        getCandles({ timeframe: '60', limit: 400 }).then((c) => closedCandles(c, '60')),
+        getCandles({ timeframe: '15', limit: 600 }).then((c) => closedCandles(c, '15')),
+      ]);
+      if (!quarters.length || !hours.length) throw new Error('No candles');
+      const until = quarters.at(-1).time + tfToMs('15');
+      const found = keyLevels({ hours, quarters, until, dayStart });
+      for (const key of [...zones.keys()]) if (/^(key|kz):/.test(key)) zones.delete(key);
+      const keep = (id, drawing, ...prices) => { known.addExact(...prices); zones.set(id, { tf: null, drawing }); };
+      const level = (id, name, price, time) => {
+        keep(id, { type: 'hline', label: `${name} ${price}`, anchors: [{ time, price }], showOn: INTRADAY }, price);
+        return { id, price, time: when(time) };
+      };
+      const range = (r, high, low) => r && { high: level(high[0], high[1], r.high, r.high_time), low: level(low[0], low[1], r.low, r.low_time) };
+      const day = found.previous_day;
+      const out = {
+        day_start: found.day_start === 'utc0' ? '00:00 UTC' : '17:00 New York',
+        previous_day: day && { date: day.date, ...range(day, ['key:pdh', 'PDH'], ['key:pdl', 'PDL']) },
+        previous_week: range(found.previous_week, ['key:pwh', 'PWH'], ['key:pwl', 'PWL']),
+        midnight_open: found.midnight_open && level('key:mo', 'NY Midnight Open', found.midnight_open.price, found.midnight_open.time),
+        killzones: found.sessions.map((k) => {
+          const id = `kz:${k.id}${k.day === 'previous' ? ':prev' : ''}`;
+          const made = k.high != null;
+          if (made) keep(id, { type: 'box', label: `${k.name} KZ`, anchors: [{ time: k.from, price: k.high }, { time: Math.min(k.to, until), price: k.low }], showOn: SHORT }, k.high, k.low);
+          return { ...(made ? { id } : {}), name: k.name, day: k.day, from: when(k.from), to: when(k.to), state: k.state, ...(made ? { high: k.high, low: k.low } : {}) };
+        }),
+      };
+      note('ระดับสำคัญและ Killzone');
+      return out;
+    },
+
     drawZones({ ids }) {
       const tf = String(getMarket().timeframe);
       const wanted = [...new Set([].concat(ids ?? []).map((id) => (String(id).includes(':') ? String(id) : `${tf}:${id}`)))].slice(0, 6);
@@ -230,12 +271,17 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         const { tf: from, drawing } = zones.get(id);
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
-        if (listAiDrawings().some((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time)) { already.push(id); continue; }
-        addZone({ ...drawing, showOn: [...new Set([from, tf])] });
+        if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
+        const earlier = listAiDrawings().filter((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
+        const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
+        const killzone = !from && drawing.type === 'box';
+        if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
+        if (earlier.length) clearAiDrawings(earlier.map((d) => d.id)); // a killzone that grew since: replace it
+        addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
         drawn.push(id);
       }
       note(drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
-      return { drawn, ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe. The chart shows ${tf}.` } : {}) };
+      return { drawn, ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}) };
     },
 
     drawLevel({ price, label }) {
