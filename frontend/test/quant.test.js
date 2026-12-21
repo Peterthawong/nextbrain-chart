@@ -85,6 +85,13 @@ describe('prices in an answer', () => {
     expect(eur.unknownIn('แนวรับ 1.0791')).toEqual(['1.0791']);
   });
 
+  it('takes over prices from a text, not every number in it', () => {
+    const gold = new KnownPrices();
+    gold.addExact(3650);
+    gold.addText('กราฟ H4 อีก 1 แท่ง แถว 3700');
+    expect([1, 4, 3700].map((v) => gold.has(v))).toEqual([false, false, true]);
+  });
+
   it('marks only the unknown price', () => {
     expect(withoutUnknown('ที่ 3,612.4 ไม่ใช่ 13,612.4 หรือ 3,612.45', ['3,612.4'])).toBe('ที่ [ตัดออก] ไม่ใช่ 13,612.4 หรือ 3,612.45');
   });
@@ -105,6 +112,7 @@ describe('tools', () => {
     expect(await use('drawZones', { ids: [block.id] })).toEqual({ drawn: [block.id] });
     expect(drawings).toHaveLength(1);
     expect(drawings[0].type).toBe('orderblock');
+    expect(drawings[0].anchors[0].time).toBe(Date.parse(`${block.time.replace(' ', 'T')}+07:00`));
     expect(chart.drawings.groups()[0].id).toBe(AI_GROUP_ID);
   });
 
@@ -123,6 +131,13 @@ describe('tools', () => {
     await use('readCandles');
     expect((await use(name, args)).error).toMatch(message);
     expect(drawings).toEqual([]);
+  });
+
+  it('report a failure', async () => {
+    world();
+    const onTool = vi.fn();
+    await createToolbox({ getMarket: () => market, onTool }).call('drawLevel', { price: 1, label: 'x' });
+    expect(onTool).toHaveBeenLastCalledWith({ id: 1, title: 'ตีเส้น', input: { price: 1, label: 'x' }, error: expect.stringMatching(/not a price/) });
   });
 
   it('do nothing once a replay started', async () => {
@@ -146,12 +161,16 @@ describe('a question', () => {
   it('reaches the AI, and the tools answer it', async () => {
     const sent = world(call('analyzeStructure'), [{ text: 'โครงสร้างเป็นขาขึ้น\n[[SUGGESTIONS: ก | ข | ค]]' }]);
     const steps = [];
-    const answer = await ask('ตอนนี้เป็นอย่างไร', { onStep: (s) => steps.push(s) });
+    const answer = await ask('ตอนนี้เป็นอย่างไร', { onTool: (s) => steps.push(s) });
     expect(sent[0].contents.at(-1).parts[0].text).toBe('ตอนนี้เป็นอย่างไร');
     expect(sent[0].systemInstruction.parts[0].text).toContain('ไม่กำหนด Entry, SL, TP');
     expect(lastResults(sent[1])[0]).toMatchObject({ timeframe: '15' });
     expect(answer).toEqual({ text: 'โครงสร้างเป็นขาขึ้น', suggestions: ['ก', 'ข', 'ค'], removed: [] });
-    expect(steps[0]).toContain('คำนวณโครงสร้าง');
+    expect(steps).toMatchObject([
+      { id: 1, title: 'คำนวณโครงสร้าง', input: {} },
+      { id: 1, title: expect.stringMatching(/^โครงสร้าง 15m จาก \d+ แท่ง$/), output: { timeframe: '15' } },
+    ]);
+    expect(steps[0]).not.toHaveProperty('output');
   });
 
   it('is asked again when the answer holds an unknown price', async () => {
@@ -180,6 +199,13 @@ describe('a question', () => {
   it('may repeat a price of the user', async () => {
     world(call('readCandles'), [{ text: 'ยังไม่ถึง 3800' }]);
     expect(await ask('ถึง 3800 หรือยัง')).toMatchObject({ text: 'ยังไม่ถึง 3800', removed: [] });
+  });
+
+  it('cannot draw at a number that happens to be in the question', async () => {
+    const sent = world(call('drawLevel', { price: 1, label: 'x' }), [{ text: 'ok' }]);
+    await ask('อีก 1 แท่ง');
+    expect(lastResults(sent[1])[0].error).toMatch(/not a price/);
+    expect(drawings).toEqual([]);
   });
 
   it('stops when the AI keeps calling tools', async () => {

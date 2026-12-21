@@ -419,23 +419,22 @@ async function runOpenAiLoop({ provider, apiKey, model, systemPrompt, history, u
  * @param {Array<{role:'user'|'assistant', text:string}>} [opts.history] earlier turns, already checked
  * @param {() => {symbol:string, timeframe:string, timeZone:string}} opts.getMarket the chart as it is now
  * @param {{provider:string, models:Record<string,string>, keys:Record<string,string>}} opts.config
- * @param {(label:string)=>void} [opts.onStep] what the assistant just did
+ * @param {Function} [opts.onTool] the tools it uses, see createToolbox()
  * @param {(label:string)=>void} [opts.onPhase] what it is doing
  */
-export async function askQuant({ question, history = [], getMarket, config, onStep, onPhase, signal, timeoutMs = REQUEST_TIMEOUT_MS }) {
+export async function askQuant({ question, history = [], getMarket, config, onTool, onPhase, signal, timeoutMs = REQUEST_TIMEOUT_MS }) {
   const provider = config?.provider in PROVIDERS ? config.provider : 'gemini';
   const def = PROVIDERS[provider];
   const apiKey = (config?.keys?.[provider] ?? '').trim();
   if (!apiKey) throw new Error(`กรุณากรอก API Key ของ ${def.label} ในเมนูตั้งค่า (⚙) ก่อนใช้งาน`);
   const market = getMarket();
-  const toolbox = createToolbox({ getMarket, onStep });
+  const toolbox = createToolbox({ getMarket, onTool });
   // Read first, ask second: without one real price there is nothing to hold the answer against.
   const price = (await getCandles({ limit: 1 })).at(-1)?.close;
   if (!Number.isFinite(price)) throw new Error('อ่านราคาจากแหล่งข้อมูลไม่ได้ ลองใหม่อีกครั้งครับ');
   toolbox.known.addExact(price);
   const earlier = history.slice(-6);
-  for (const { text } of earlier) toolbox.known.addText(text);
-  toolbox.known.addText(question);
+  for (const text of [question, ...earlier.map((turn) => turn.text)]) toolbox.known.addText(text);
 
   const loop = { gemini: runGeminiLoop, anthropic: runAnthropicLoop }[def.kind] ?? runOpenAiLoop;
   const ask = (turns, userMessage) => loop({
