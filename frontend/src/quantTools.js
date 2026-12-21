@@ -108,7 +108,7 @@ export class KnownPrices {
     }
   }
 
-  /** Averages and the like have endless digits: the answer may round them, to one decimal at the least. */
+  /** Averages and the like have endless digits: the answer may round them, down to a whole number (3661 for 3661.28). */
   addComputed(...values) { this.#computed.push(...values.filter(Number.isFinite)); }
 
   /** What was written earlier may be repeated, if it can be a price here: not the 4 of "H4". Add a market price first. */
@@ -118,7 +118,7 @@ export class KnownPrices {
 
   has(value, decimals = 10) {
     return this.#exact.has(value)
-      || (decimals > 0 && this.#computed.some((v) => Math.abs(v - value) <= 0.5 * 10 ** -decimals + 1e-9));
+      || (this.#computed.some((v) => Math.abs(v - value) <= 0.5 * 10 ** -decimals + 1e-9));
   }
 
   /** Numbers in an answer that read like a price of this market but that nobody supplied, as written. */

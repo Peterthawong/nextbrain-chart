@@ -63,13 +63,27 @@ describe('prices in an answer', () => {
 
   it.each([
     'ราคา 3,656.50 ใกล้ 3640.5', 'EMA 3,661.28 หรือ 3661.3', 'โซน 3640.5-3656.5', 'ราคา ๓๖๕๖.๕', 'ขึ้นไป 3700',
+    'EMA ราว 3661', 'EMA ราว 3,661',
     'เมื่อ 20 ธ.ค. 2026 เวลา 19:00', 'ปี 2569', 'วันที่ 2026-12-20', 'RSI 55.3 และ ATR 12.4', 'ดู 150 แท่ง ขึ้น 2.5%', 'R:R 1:2',
   ])('accepts: %s', (answer) => expect(known.unknownIn(answer)).toEqual([]));
 
   it.each([
-    ['แนวรับ 3,612.40', ['3,612.40']], ['ราคา 3657', ['3657']], ['ราคา 3656', ['3656']], ['EMA ราว 3661', ['3661']],
+    ['แนวรับ 3,612.40', ['3,612.40']], ['ราคา 3657', ['3657']], ['ราคา 3656', ['3656']], ['EMA ราว 3662', ['3662']], ['EMA ราว 3660', ['3660']],
     ['โซน 3640.5-3651', ['3651']], ['เป้า ๓๙๙๙', ['3999']], ['3612.4 แล้ว 3612.4', ['3612.4']], ['ราคา 2026', ['2026']],
   ])('catches: %s', (answer, unknown) => expect(known.unknownIn(answer)).toEqual(unknown));
+
+  it('rounds a computed value to the nearest whole number only, and only in an answer', () => {
+    const up = new KnownPrices();
+    up.addExact(3600, 3700);
+    up.addComputed(3661.78);
+    expect(up.unknownIn('EMA ราว 3662')).toEqual([]);
+    expect(up.unknownIn('EMA ราว 3661 หรือ 3661.0')).toEqual(['3661', '3661.0']);
+    expect(known.has(3661)).toBe(false); // a line or an alert needs the exact price
+    const btc = new KnownPrices();
+    btc.addExact(89000, 91000);
+    btc.addComputed(90000.4);
+    expect(btc.unknownIn('EMA 90000 ไม่ใช่ 90001')).toEqual(['90001']);
+  });
 
   it('does not take a price for a year', () => {
     const eth = new KnownPrices();
