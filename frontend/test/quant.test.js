@@ -72,6 +72,19 @@ describe('prices in an answer', () => {
     ['โซน 3640.5-3651', ['3651']], ['เป้า ๓๙๙๙', ['3999']], ['3612.4 แล้ว 3612.4', ['3612.4']], ['ราคา 2026', ['2026']],
   ])('catches: %s', (answer, unknown) => expect(known.unknownIn(answer)).toEqual(unknown));
 
+  it('rounds a computed value to the nearest whole number only, and only in an answer', () => {
+    const up = new KnownPrices();
+    up.addExact(3600, 3700);
+    up.addComputed(3661.78);
+    expect(up.unknownIn('EMA ราว 3662')).toEqual([]);
+    expect(up.unknownIn('EMA ราว 3661 หรือ 3661.0')).toEqual(['3661', '3661.0']);
+    expect(known.has(3661)).toBe(false); // a line or an alert needs the exact price
+    const btc = new KnownPrices();
+    btc.addExact(89000, 91000);
+    btc.addComputed(90000.4);
+    expect(btc.unknownIn('EMA 90000 ไม่ใช่ 90001')).toEqual(['90001']);
+  });
+
   it('does not take a price for a year', () => {
     const eth = new KnownPrices();
     eth.addExact(2590, 2650);
