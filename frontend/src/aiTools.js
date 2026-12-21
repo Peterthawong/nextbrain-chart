@@ -3,7 +3,7 @@
  * No LLM is wired in yet and nothing here talks to a server of ours — everything runs in the browser.
  *
  *   getCandles      read OHLCV for any symbol the app supports
- *   addZone         draw a zone/level/annotation (box, hline, trendline, callout, native fairvaluegap/orderblock/liquidity) in 'ai-quant'
+ *   addZone         draw a zone/level/annotation (box, hline, hray, trendline, callout, native fairvaluegap/orderblock/liquidity) in 'ai-quant'
  *   addPosition     draw a native Long/Short risk-reward plan (entry, stop, target, R:R) in 'ai-quant'
  *   addIndicator    open/reuse a Vela native indicator (EMA, RSI, ATR, volume, VPVR) on the active chart
  *   getIndicators   read real EMA/RSI/ATR/volume/VPVR values computed with Vela's native study formulas
@@ -12,6 +12,7 @@
  *   clearAiDrawings remove AI drawings only — the user's own drawings are never touched
  *   proposeWatch    PROPOSE an alert (human-in-the-loop): shows a card, the user presses "Start watching"
  */
+import { animateDrawing } from './drawAnimation.js';
 import { fetchCandles, parseSymbol, tfToMs } from './marketData.js';
 import { getMode } from './sourceMode.js';
 
@@ -19,7 +20,7 @@ export const AI_GROUP_ID = 'ai-quant';
 export const AI_GROUP_NAME = 'AI Quant';
 export const WATCH_EVENT = 'nbc:propose-watch';
 /** Built-in Vela drawing types the AI is allowed to create through addZone. */
-export const AI_ZONE_TYPES = ['box', 'hline', 'trendline', 'callout', 'fairvaluegap', 'orderblock', 'liquidity'];
+export const AI_ZONE_TYPES = ['box', 'hline', 'hray', 'trendline', 'callout', 'fairvaluegap', 'orderblock', 'liquidity'];
 
 /** Native Vela studies exposed to the AI (canonical tool names). */
 export const AI_INDICATOR_TYPES = ['ema', 'rsi', 'atr', 'volume', 'vpvr'];
@@ -35,6 +36,16 @@ function chartOf(cell) {
 }
 const defaultProvider = () => (getMode() === 'mt5' ? 'mt5' : 'binance');
 const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
+
+/** The active chart's cell id ('main' on a single chart), to keep working on that chart when the user clicks another. */
+export function activeCell() {
+  return ws?.active?.id ?? null;
+}
+
+/** Whether a cell is still on screen: a layout change closes cells. */
+export function cellOpen(cell) {
+  return cell == null || Boolean(ws?.cell?.(cell));
+}
 
 /** Whether a chart is replaying the past. */
 export function isReplaying(cell) {
@@ -83,6 +94,7 @@ const ZONE_TONES = {
   ob: { lineColor: '#f59e0b', fillColor: 'rgba(245, 158, 11, 0.12)', textColor: '#fde68a' },
   obBull: { lineColor: '#818cf8', fillColor: 'rgba(129, 140, 248, 0.14)', textColor: '#e0e7ff' },
   obBear: { lineColor: '#fb7185', fillColor: 'rgba(251, 113, 133, 0.12)', textColor: '#fecdd3' },
+  killzone: { lineColor: '#ff9800', fillColor: 'rgba(255, 152, 0, 0.12)', textColor: '#ffd8a8' },
   openingRange: { lineColor: '#facc15', fillColor: 'rgba(250, 204, 21, 0.10)', textColor: '#fef08a' },
 };
 
@@ -96,6 +108,7 @@ export function inferZoneTone(label = '') {
   const bear = /bear|แบร์|\bsell\b|short|ขาย|ลง/.test(s);
 
   // ICT/SMC labels are checked first so their exact setup colors are not swallowed by generic S/R keywords.
+  if (/\bkz\b|kill.?zone/.test(s)) return ZONE_TONES.killzone;
   if (/\bor\b|\borb\b|opening.?range|กรอบเปิด|ช่วงเปิด/.test(s)) return ZONE_TONES.openingRange;
   if (/\beqh\b|equal.?high|ไฮเท่ากัน/.test(s)) return ZONE_TONES.eqh;
   if (/\beql\b|equal.?low|โลว์เท่ากัน/.test(s)) return ZONE_TONES.eql;
@@ -117,6 +130,7 @@ export function inferZoneTone(label = '') {
 const ZONE_SPECS = {
   box: { anchors: 2, requireTime: true, requirePrice: true },
   hline: { anchors: 1, requireTime: false, requirePrice: true },
+  hray: { anchors: 1, requireTime: true, requirePrice: true }, // from the candle it starts at, to the right
   trendline: { anchors: 2, requireTime: true, requirePrice: true },
   callout: { anchors: 2, requireTime: true, requirePrice: true },
   fairvaluegap: { anchors: 1, requireTime: true, requirePrice: false },
@@ -140,7 +154,7 @@ function tagAiDrawing(chart, d, showOn) {
 function buildZoneText(type, label, tone) {
   if (!label) return undefined;
   const base = { value: label, color: tone.textColor, size: 'small', bold: true };
-  if (type === 'hline') return { ...base, hAlign: 'right', vAlign: 'top', place: 'end', side: 'above' };
+  if (type === 'hline' || type === 'hray') return { ...base, hAlign: 'right', vAlign: 'top', place: 'end', side: 'above' };
   if (type === 'box') return { ...base, hAlign: 'center', vAlign: 'center' };
   if (type === 'callout') return { ...base, hAlign: 'center', vAlign: 'center' };
   if (type === 'trendline') return { ...base, hAlign: 'center', vAlign: 'bottom', place: 'middle', side: 'above' };
@@ -151,7 +165,7 @@ function buildZoneText(type, label, tone) {
 function buildZoneStyle(type, tone, style, opt) {
   const custom = style && typeof style === 'object' ? style : {};
   if (type === 'box') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: tone.fillColor, ...custom };
-  if (type === 'hline') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...custom };
+  if (type === 'hline' || type === 'hray') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'dashed', priceLabels: true, ...custom };
   if (type === 'callout') return { lineColor: tone.lineColor, lineWidth: 1, lineStyle: 'solid', fillColor: '#172033', ...custom };
   if (type === 'trendline') {
     const s = { lineColor: tone.lineColor, lineWidth: 2, lineStyle: 'solid', ...custom };
@@ -190,7 +204,7 @@ function buildNativeProps(type, opt, tone) {
 
 /**
  * Draw a zone, level, annotation, or native price-action drawing matching Vela 0.11.4's controller:
- * - `box`/`trendline`/`callout` take 2 anchors { time, price }; `hline`/`liquidity` take 1 { time?, price };
+ * - `box`/`trendline`/`callout` take 2 anchors { time, price }; `hline`/`liquidity` take 1 { time?, price }; `hray` takes 1 { time, price };
  *   native `fairvaluegap`/`orderblock` take 1 candle anchor { time } (price is optional/unused by their geometry).
  * - Native `d.text` with required `value`, `size` ('small' = 12px), `hAlign`, `vAlign` (+ `color`, `bold`, `place`, `side`).
  * - `showOn` is applied via `chart.drawings.update()` because Vela 0.11.4's `DrawingController.add()` drops `init.showOn`.
@@ -338,14 +352,35 @@ export function listAiDrawings({ cell } = {}) {
  * Vela drops the stand-ins when the chart's drawings change, so call it again after each change.
  */
 export function hideAiZones(cell) {
-  const { drawings } = chartOf(cell);
-  const zones = new Set(listAiDrawings({ cell }).filter((d) => d.type !== 'position').map((d) => d.id));
-  const docs = drawings.all().filter((d) => zones.has(d.id)).map((d) => ({ ...d, visible: false }));
-  if (docs.length) drawings.setExternalDrag(docs);
+  hideZonesOn(chartOf(cell));
+}
+function hideZonesOn(chart) {
+  const mine = groupIds(chart);
+  const docs = chart.drawings.all().filter((d) => mine.has(d.id) && d.type !== 'position').map((d) => ({ ...d, visible: false }));
+  if (docs.length) chart.drawings.setExternalDrag(docs);
 }
 export function showAiZones(cell) {
   chartOf(cell).drawings.setExternalDrag(null);
 }
+
+/**
+ * Show an AI drawing being drawn, as Vela Quant does (see drawAnimation.js). Only where the browser paints frames:
+ * elsewhere, and on a chart without the seams, the drawing simply shows. Resolves to the point the crosshair ended at,
+ * for the next drawing to start from.
+ */
+export async function animateAiDrawing(id, { from, stop, cell } = {}) {
+  if (typeof requestAnimationFrame !== 'function' || globalThis.document?.hidden) return null; // nobody would see it
+  const chart = chartOf(cell); // this chart throughout, even if another one becomes active meanwhile
+  const doc = chart.drawings.all().find((d) => d.id === id);
+  try {
+    await animateDrawing({ chart, id, from, stop, replaying: () => Boolean(chart.replay?.state.active), rehide: () => hideZonesOn(chart) });
+  } catch (err) {
+    console.warn('animateAiDrawing:', err); // only the show failed: the drawing itself is on the chart
+  }
+  const last = doc?.anchors?.at(TWO_POINT_TYPES.has(doc.type) ? 1 : 0);
+  return last && Number.isFinite(last.time) ? { time: last.time, price: last.price > 0 ? last.price : null } : null;
+}
+const TWO_POINT_TYPES = new Set(['box', 'trendline', 'callout']);
 
 /** Remove the given AI drawing ids (or every AI drawing when omitted). Ids outside the AI group are ignored. */
 export function clearAiDrawings(ids, { cell } = {}) {

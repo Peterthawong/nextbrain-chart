@@ -4,7 +4,7 @@
  * (no server of ours). What the model can do on the chart, and the check on its prices, are in quantTools.js.
  */
 import { getCandles } from './aiTools.js';
-import { TOOL_DEFS, clockTime, createToolbox, sameMarket, withoutUnknown } from './quantTools.js';
+import { TOOL_DEFS, abortError, clockTime, createToolbox, sameMarket, withoutUnknown } from './quantTools.js';
 
 export const CONFIG_KEY = 'nextbrain.quant.config';
 
@@ -149,7 +149,7 @@ function buildSystemPrompt({ symbol, timeframe, timeZone, now, price }) {
     '- ตอบคำถามที่ถามจริง เลือกเครื่องมือเท่าที่จำเป็น คำถามความรู้ทั่วไปตอบได้เลยโดยไม่ต้องใช้เครื่องมือ',
     '- เรื่องโครงสร้าง โซน แนวรับแนวต้าน ให้ใช้ผลจาก analyzeStructure เท่านั้น ห้ามหา BOS, CHoCH, FVG, OB หรือ Sweep เองจากแท่งเทียน',
     '- ทิศทาง: ดู big_picture ก่อน (ลำดับยอดและก้นหลัก) แล้วจึงดู latest_break เป็นสัญญาณล่าสุด ถ้าขัดกัน ให้บอกภาพใหญ่ แล้วบอกว่าสัญญาณล่าสุดต้องผ่านระดับไหนจึงจะเปลี่ยนภาพ',
-    '- ระดับที่จะเปลี่ยนมุมมอง: ขาขึ้นเริ่มจาก holding แล้วตาม lows_below ขาลงเริ่มจาก holding แล้วตาม highs_above เรียงจากใกล้ไปไกล ถ้ายังไม่ชัด ให้บอกระดับที่ใกล้ที่สุดด้านละ 1-2 ระดับ ถ้ารายการว่าง ให้บอกว่าไม่มียอดหรือก้นเก่าที่ยังไม่ถูกแตะในช่วงข้อมูลนี้',
+    '- ระดับที่จะเปลี่ยนมุมมอง: ขาขึ้นเริ่มจาก holding แล้วตาม lows_below ขาลงเริ่มจาก holding แล้วตาม highs_above เรียงจากใกล้ไปไกล ถ้ายังไม่ชัด ให้บอกระดับที่ใกล้ที่สุดด้านละ 1-2 ระดับ ถ้ารายการว่าง ให้บอกว่าไม่มียอดหรือก้นเก่าที่ยังไม่ถูกแตะในช่วงข้อมูลนี้ ไม่เขียนราคาเดียวกันซ้ำ (holding มักเป็นขั้นแรกของบันได) บันไดนับจากราคาปิดของแท่งที่ปิดล่าสุด',
     '- ถ้ามี big_picture.broke แปลว่าแท่งปิดหลุดยอดหรือก้นที่ค้ำเทรนด์เดิมไปแล้ว ให้บอกว่าเทรนด์เดิมจบที่ระดับนั้น และยังรอยอดหรือก้นใหม่ยืนยัน',
     '- ถ้าถามหลาย timeframe ให้เรียก analyzeStructure แยกทีละ timeframe แล้วเทียบกัน ถ้าขัดกันให้บอกว่าขัดกัน',
     '- PDH/PDL, PWH/PWL, Midnight Open, high/low ของ session และ Killzone ใช้ readKeyLevels Killzone นับตามเวลานิวยอร์ก แต่เวลาที่เครื่องมือคืนมาเป็นเวลาบนกราฟแล้ว',
@@ -207,7 +207,7 @@ async function fetchJson(url, opts, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
   let timedOut = false;
   const onParentAbort = () => ctrl.abort(signal?.reason);
   if (signal) {
-    if (signal.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    if (signal.aborted) throw abortError(signal);
     signal.addEventListener('abort', onParentAbort, { once: true });
   }
   const timer = setTimeout(() => {
@@ -219,10 +219,11 @@ async function fetchJson(url, opts, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
     res = await fetch(url, { ...opts, signal: ctrl.signal });
   } catch (err) {
+    if (signal?.aborted) throw abortError(signal); // the user's Stop wins over a timeout at the same moment
     if (timedOut) {
       throw new Error(`โมเดลตอบช้าเกิน ${Math.round(timeoutMs / 1000)} วินาที — ลองเปลี่ยนเป็นโมเดลที่เร็วกว่า หรือลองใหม่อีกครั้ง`);
     }
-    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    if (err?.name === 'AbortError') throw err;
     throw new Error(`เชื่อมต่อผู้ให้บริการ LLM ไม่ได้ (อาจติด CORS หรือเครือข่าย): ${err?.message || err}`);
   } finally {
     clearTimeout(timer);
@@ -436,7 +437,7 @@ export async function askQuant({ question, history = [], getMarket, config, onTo
   const apiKey = (config?.keys?.[provider] ?? '').trim();
   if (!apiKey) throw new Error(`กรุณากรอก API Key ของ ${def.label} ในเมนูตั้งค่า (⚙) ก่อนใช้งาน`);
   const market = getMarket();
-  const toolbox = createToolbox({ getMarket, onTool });
+  const toolbox = createToolbox({ getMarket, onTool, signal });
   // Read first, ask second: without one real price there is nothing to hold the answer against.
   const price = (await getCandles({ limit: 1 })).at(-1)?.close;
   sameMarket(getMarket, market.symbol);

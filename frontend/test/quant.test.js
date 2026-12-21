@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AI_GROUP_ID, initAiTools } from '../src/aiTools.js';
+import { AI_GROUP_ID, inferZoneTone, initAiTools } from '../src/aiTools.js';
 import { askQuant } from '../src/quantAgent.js';
-import { KnownPrices, TOOL_DEFS, createToolbox, withoutUnknown } from '../src/quantTools.js';
+import { KnownPrices, TOOL_DEFS, abortError, clockTime, createToolbox, withoutUnknown } from '../src/quantTools.js';
 
 const MIN15 = 900_000;
 const NOW = Date.UTC(2026, 11, 20, 12, 5); // the 12:00 candle is still forming
@@ -53,9 +53,10 @@ beforeEach(() => {
       all: () => drawings, update: () => {}, removeMany: (ids) => { drawings = drawings.filter((d) => !ids.includes(d.id)); }, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
     },
   };
-  initAiTools({ active: { chart } });
+  const main = { id: 'main', chart }; // as main.js declares it
+  initAiTools({ active: main, cell: (id) => (id === 'main' ? main : undefined) });
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('prices in an answer', () => {
   const known = new KnownPrices();
@@ -165,8 +166,10 @@ describe('tools', () => {
     const london = out.killzones.find((k) => k.name === 'London' && k.day === 'วันเทรดก่อน');
     expect(london).toMatchObject({ id: 'kz:london:prev', state: 'จบแล้ว', high: expect.any(Number) });
     expect(await use('drawZones', { ids: ['key:pdh', london.id] })).toEqual({ drawn: ['key:pdh', london.id] });
-    expect(drawings.map((d) => d.type)).toEqual(['hline', 'box']);
+    expect(drawings.map((d) => d.type)).toEqual(['hray', 'box']);
     expect(drawings[0].anchors[0].price).toBe(out.previous_day.high.price);
+    expect(clockTime(drawings[0].anchors[0].time, 'Asia/Bangkok')).toBe(out.previous_day.high.time); // starts where it formed
+    expect(drawings[1].style).toMatchObject({ fillColor: expect.stringMatching(/^rgba\(255, 152, 0/) }); // killzone tone
     expect([out.previous_day.high.price, london.high, london.low].every((p) => known.has(p))).toBe(true);
   });
 
@@ -198,6 +201,29 @@ describe('tools', () => {
     expect(out.price_now_candle).toBe('ยังไม่ปิด');
     const states = [...out.fvgs, ...out.order_blocks].map((z) => z.state);
     expect(states.every((st) => ['ยังไม่ถูกทดสอบ', 'ถูกทดสอบบางส่วน', 'ถูกทดสอบแล้ว'].includes(st))).toBe(true);
+  });
+
+  it('pass on a broken trend in Thai, with the prices it quotes known', async () => {
+    // 15m candles that step up (higher lows) and then close below the last higher low.
+    const points = [3600, 3500, 3640, 3560, 3680, 3600, 3720, 3580];
+    const rows = [];
+    let t = Math.floor(NOW / MIN15) * MIN15 - points.length * 8 * MIN15;
+    for (let k = 1; k < points.length; k += 1) {
+      for (let i = 0; i < 8; i += 1) {
+        const p0 = points[k - 1] + ((points[k] - points[k - 1]) * (i + 0.3)) / 8;
+        const p1 = points[k - 1] + ((points[k] - points[k - 1]) * (i + 1)) / 8;
+        rows.push({ t, o: `${p0}`, h: `${Math.max(p0, p1)}`, l: `${Math.min(p0, p1)}`, c: `${p1}`, v: '5' });
+        t += MIN15;
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(rows))));
+    const { call: use, known } = createToolbox({ getMarket: () => market });
+    const { big_picture: big, liquidity_sweeps: sweeps } = await use('analyzeStructure');
+    expect(big).toMatchObject({ trend: 'ยังไม่ชัด', broke: { was: 'ขาขึ้น', holding: { price: 3600 } } });
+    expect(big.broke.closed_beyond_at).toMatch(/^2026-12-/);
+    expect(known.has(big.broke.holding.price)).toBe(true);
+    expect(big).not.toHaveProperty('holding');
+    expect(sweeps.every((sw) => ['ขาขึ้น', 'ขาลง'].includes(sw.direction))).toBe(true);
   });
 
   it('say the state of killzones and the day in Thai', async () => {
@@ -247,9 +273,270 @@ describe('tools', () => {
     const low = box().anchors[1].price;
     box().anchors[1] = { ...box().anchors[1], price: low + 5 }; // as drawn while it was forming
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
-    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'hline', 'orderblock']);
+    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'hray', 'orderblock']);
     expect(box().anchors[1].price).toBe(low);
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: [], already_on_chart: ['kz:london:prev'] });
+  });
+
+  it('draw each zone by hand, one after another, in the browser', async () => {
+    world();
+    const shown = [];
+    const cross = [];
+    chart.drawings.setExternalDrag = (docs) => shown.push(docs);
+    chart.renderer = { setExternalCrosshair: (time, price = null) => cross.push(time == null ? null : { time, price }) };
+    let t = 0;
+    vi.stubGlobal('performance', { now: () => (t += 100) });
+    vi.stubGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'kz:london:prev'] })).toEqual({ drawn: ['key:pdh', 'kz:london:prev'] });
+    expect(drawings.map((d) => d.type)).toEqual(['hray', 'box']);
+    const boxFrames = shown.filter((docs) => docs?.[0]?.type === 'box' && docs[0].visible !== false);
+    expect(boxFrames.length).toBeGreaterThan(2); // it grew
+    expect(shown.filter((docs) => docs === null)).toHaveLength(2); // and each one came back as itself
+    expect(shown.at(-1)).toBeNull();
+    expect(cross.at(-1)).toBeNull();
+    const pdh = drawings[0].anchors[0];
+    expect(cross).toContainEqual({ time: pdh.time, price: pdh.price }); // the crosshair went to the PDH
+  });
+
+  it('draw nothing more on the next chart when the tab switches while a zone is being drawn', async () => {
+    world();
+    let now = { ...market, timeframe: '60' };
+    chart.drawings.setExternalDrag = () => {};
+    chart.renderer = { setExternalCrosshair: () => { now = { ...now, symbol: 'binance:BTCUSDT' }; } };
+    let t = 0;
+    vi.stubGlobal('performance', { now: () => (t += 100) });
+    vi.stubGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    const { call: use } = createToolbox({ getMarket: () => now });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(drawings).toHaveLength(1);
+  });
+
+  /** A chart whose drawings show as they are drawn, with frames that come at once. */
+  function animating(onCrosshair = () => {}) {
+    chart.drawings.setExternalDrag = () => {};
+    chart.renderer = { setExternalCrosshair: onCrosshair };
+    let t = 0;
+    vi.stubGlobal('performance', { now: () => (t += 100) });
+    vi.stubGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+  }
+
+  it('stop drawing when the user presses Stop', async () => {
+    world();
+    const stop = new AbortController();
+    animating(() => stop.abort());
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }), signal: stop.signal });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl', 'kz:london:prev'] })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(drawings).toHaveLength(1);
+  });
+
+  it('draw no more once the user cleared the AI zones meanwhile', async () => {
+    world();
+    animating(() => { drawings.length = 0; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toMatchObject({ drawn: ['key:pdh'], cleared_by_user: true });
+    expect(drawings).toHaveLength(0);
+  });
+
+  it('draw at once, without waiting for frames, while the tab is in the background', async () => {
+    world();
+    let frames = 0;
+    animating(() => { frames += 1; });
+    vi.stubGlobal('document', { hidden: true });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh', 'key:pdl'] });
+    expect(frames).toBe(0);
+  });
+
+  it('keep the zones of a replay hidden on the chart it drew on, even after another chart became active', async () => {
+    world();
+    const original = chart;
+    let lastShown;
+    animating(() => {
+      const other = { id: 'b', chart: { ...original, drawings: { ...original.drawings, setExternalDrag: () => {} } } };
+      initAiTools({ active: other, cell: (id) => (id === 'main' ? { id, chart: original } : other) });
+      original.replay.state = { active: true, cursorTime: NOW };
+    });
+    original.drawings.setExternalDrag = (docs) => { lastShown = docs; };
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: ['kz:london:prev'], replay_started: true });
+    expect(lastShown?.length).toBeGreaterThan(0);
+    expect(lastShown.every((d) => d.visible === false)).toBe(true);
+  });
+
+  it('draw no more once a replay started meanwhile', async () => {
+    world();
+    animating(() => { chart.replay.state = { active: true, cursorTime: NOW }; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl', 'kz:london:prev'] })).toMatchObject({ drawn: ['key:pdh'], stopped_for_replay: true });
+    expect(drawings).toHaveLength(1);
+  });
+
+  it('say the zones are hidden, not that it stopped, when a replay starts during the last drawing', async () => {
+    world();
+    animating(() => { chart.replay.state = { active: true, cursorTime: NOW }; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    const out = await use('drawZones', { ids: ['key:pdh'] });
+    expect(out).toMatchObject({ drawn: ['key:pdh'], replay_started: true });
+    expect(out.stopped_for_replay).toBeUndefined();
+  });
+
+  it('stop drawing, without an error, when the chart it draws on is closed', async () => {
+    world();
+    let other = [];
+    const second = { id: 'b', chart: { ...chart, drawings: { ...chart.drawings, add: (type, init) => { const d = { id: `e${other.length}`, type, ...init }; other.push(d); return d; }, all: () => other } } };
+    let cells = { main: { id: 'main', chart }, b: second };
+    let active = cells.main;
+    initAiTools({ get active() { return active; }, cell: (id) => cells[id] });
+    let afterClose = 0;
+    animating((time) => { if (!cells.main) afterClose += time == null ? 0 : 1; active = second; cells = { b: second }; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh'], chart_closed: true });
+    expect(drawings).toHaveLength(1);
+    expect(other).toHaveLength(0);
+    expect(afterClose).toBe(0); // the drawing stopped as the chart closed, not 600 ms later
+  });
+
+  it('keep drawing on the chart it started on, when another chart of the same market becomes active', async () => {
+    world();
+    let other = [];
+    const second = {
+      ...chart,
+      drawings: { ...chart.drawings, add: (type, init) => { const d = { id: `e${other.length}`, type, ...init }; other.push(d); return d; }, all: () => other, removeMany: (ids) => { other = other.filter((d) => !ids.includes(d.id)); } },
+    };
+    const cells = { a: { id: 'a', chart }, b: { id: 'b', chart: second } };
+    let active = cells.a;
+    initAiTools({ get active() { return active; }, cell: (id) => cells[id] });
+    animating(() => { active = cells.b; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh', 'key:pdl'] });
+    expect(drawings).toHaveLength(2);
+    expect(other).toHaveLength(0);
+  });
+
+  it('say the zone was cleared, when the user clears the only one while it is being drawn', async () => {
+    world();
+    animating(() => { drawings.length = 0; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh'] })).toMatchObject({ drawn: ['key:pdh'], cleared_by_user: true });
+  });
+
+  it('end the question when the user presses Stop during the only drawing', async () => {
+    world();
+    const stop = new AbortController();
+    animating(() => stop.abort());
+    const seen = [];
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }), signal: stop.signal, onTool: (t) => seen.push(t) });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh'] })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen.at(-1).output).toBeUndefined(); // it never said the zone was drawn
+  });
+
+  it('end the question when it was stopped with a reason of its own', async () => {
+    world();
+    const stop = new AbortController();
+    animating(() => stop.abort('closed the panel'));
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }), signal: stop.signal });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('end the question when Stop comes while any tool is fetching, not show it as done', async () => {
+    world();
+    const stop = new AbortController();
+    const fetched = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...args) => { stop.abort(); return fetched(...args); });
+    const seen = [];
+    const { call: use } = createToolbox({ getMarket: () => market, signal: stop.signal, onTool: (t) => seen.push(t) });
+    await expect(use('readKeyLevels')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen.some((t) => t.output || t.error)).toBe(false);
+  });
+
+  it('end the question when Stop makes a tool fail with a reason of its own', async () => {
+    world();
+    const stop = new AbortController();
+    vi.stubGlobal('fetch', async () => { stop.abort('closed the panel'); throw new Error('closed the panel'); });
+    const { call: use } = createToolbox({ getMarket: () => market, signal: stop.signal });
+    await expect(use('readKeyLevels')).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('end the question when it is stopped with a reason of its own while the AI answers', async () => {
+    world();
+    const stop = new AbortController();
+    const fetched = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url, opts) => {
+      if (String(url).includes('hyperliquid')) return fetched(url, opts);
+      stop.abort('closed the panel'); // while waiting on the model
+      throw opts.signal.reason;
+    });
+    await expect(ask('ทองเป็นไง', { signal: stop.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('end the question as stopped, not as a market change, when Stop and a switch come together', async () => {
+    world();
+    const stop = new AbortController();
+    let now = { ...market, timeframe: '60' };
+    animating(() => { stop.abort(); now = { ...now, symbol: 'binance:BTCUSDT' }; });
+    const { call: use } = createToolbox({ getMarket: () => now, signal: stop.signal });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('run no tool once Stop was pressed', async () => {
+    world();
+    const stop = new AbortController();
+    const { call: use } = createToolbox({ getMarket: () => market, signal: stop.signal });
+    const { previous_day: day } = await use('readKeyLevels');
+    stop.abort();
+    await expect(use('drawLevel', { price: day.high.price, label: 'PDH' })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(drawings).toHaveLength(0);
+  });
+
+  it('keep the words of an Error given as the reason to stop', () => {
+    const stop = new AbortController();
+    stop.abort(new Error('closed'));
+    expect(abortError(stop.signal)).toMatchObject({ name: 'AbortError', message: 'closed' });
+  });
+
+  it('end the question as stopped when Stop comes as the model times out', async () => {
+    world();
+    const stop = new AbortController();
+    const fetched = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url, opts) => {
+      if (String(url).includes('hyperliquid')) return fetched(url, opts);
+      await new Promise((resolve) => { setTimeout(resolve, 30); }); // the 1 ms timeout has fired by now
+      stop.abort();
+      throw opts.signal.reason ?? new Error('aborted');
+    });
+    await expect(ask('ทองเป็นไง', { signal: stop.signal, timeoutMs: 1 })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('report the zones as drawn even when showing them being drawn fails', async () => {
+    world();
+    animating();
+    chart.drawings.setExternalDrag = () => { throw new Error('seam'); };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh', 'key:pdl'] });
+    expect(drawings).toHaveLength(2);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('colour only killzones orange', () => {
+    expect(inferZoneTone('London KZ')).toEqual(inferZoneTone('NY AM Killzone'));
+    for (const label of ['PDH 3711.6', 'PWL 3600', 'NY Midnight Open 3650']) expect(inferZoneTone(label)).not.toEqual(inferZoneTone('London KZ'));
   });
 
   it('do nothing once a replay started', async () => {
@@ -347,6 +634,7 @@ describe('a question', () => {
     expect(prompt).toContain('big_picture');
     expect(prompt).toMatch(/ประโยคแรก.*ข้อสรุป/);
     expect(prompt).toContain('รวมไม่เกิน 6 บรรทัด');
+    expect(prompt).toContain('ไม่เขียนราคาเดียวกันซ้ำ');
     expect(lastResults(sent[1])[0]).toMatchObject({ timeframe: '15' });
     expect(answer).toEqual({ text: 'โครงสร้างเป็นขาขึ้น', suggestions: ['ก', 'ข', 'ค'], removed: [] });
     expect(steps).toMatchObject([
