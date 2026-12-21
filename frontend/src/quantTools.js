@@ -1,0 +1,284 @@
+/**
+ * What the owner's Quant can do on the chart, and the check on what it says.
+ * The model never supplies a price of its own: candles, indicators and SMC zones come from code, a zone is drawn
+ * by the id the engine gave it, and every price in a drawing, a watch or the final answer must be one of those
+ * the tools returned in this conversation or the user typed. It has no tool for entries, stops or targets.
+ */
+import {
+  AI_INDICATOR_TYPES, addIndicator, addZone, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, listAiDrawings, proposeWatch, refuseDuringReplay,
+} from './aiTools.js';
+import { closedCandles } from './localAlerts.js';
+import { tfToMs } from './marketData.js';
+import { analyzeCandles, toDrawing } from './smcEngine.js';
+
+const TIMEFRAMES = ['1', '5', '15', '30', '60', '240', '1D', '1W'];
+const ENGINE_CANDLES = 300;
+const RECENT = { structure: 6, fvgs: 8, order_blocks: 8, liquidity_sweeps: 6 };
+const ID_PREFIX = { structure: 'st', fvgs: 'fvg', order_blocks: 'ob', liquidity_sweeps: 'sw' };
+const CONDITIONS = ['crosses_above', 'crosses_below', 'enters_zone', 'close_above', 'close_below'];
+
+const object = (properties, required = []) => ({ type: 'object', properties, required });
+const text = (description, options) => ({ type: 'string', description, ...(options ? { enum: options } : {}) });
+const number = (description) => ({ type: 'number', description });
+const timeframe = text('Timeframe. Omit for the one on the chart.', TIMEFRAMES);
+
+export const TOOL_DEFS = [
+  {
+    name: 'analyzeStructure',
+    description: 'Market structure of the chart from the SMC engine: bias, BOS/CHoCH, FVG, order blocks, liquidity sweeps, swings. Every item has an id. Use this for any question about structure, zones, support or resistance. Closed candles only.',
+    parameters: object({ timeframe }),
+  },
+  {
+    name: 'drawZones',
+    description: 'Draw items from analyzeStructure on the chart, by id. Pick the few that matter for the question.',
+    parameters: object({ ids: { type: 'array', items: { type: 'string' }, description: 'Ids such as "ob3" or "15:fvg2", exactly as analyzeStructure returned them. At most 6.' } }, ['ids']),
+  },
+  {
+    name: 'drawLevel',
+    description: 'Draw one horizontal line at a price that a tool returned or the user typed.',
+    parameters: object({ price: number('The exact price.'), label: text('Short label, at most 18 characters.') }, ['price', 'label']),
+  },
+  {
+    name: 'readCandles',
+    description: 'Read open, high, low, close and volume of recent candles, oldest first. The last one may still be forming.',
+    parameters: object({ timeframe, limit: number('10 to 120 candles. Default 40.') }),
+  },
+  {
+    name: 'readIndicators',
+    description: 'Read EMA, RSI, ATR, volume or volume profile (vpvr) values computed from the candles.',
+    parameters: object({
+      timeframe,
+      indicators: {
+        type: 'array', description: 'Default: EMA 20, RSI 14, ATR 14, volume.',
+        items: object({ type: text('Indicator', [...AI_INDICATOR_TYPES]), length: number('Period for ema, rsi, atr.') }, ['type']),
+      },
+    }),
+  },
+  {
+    name: 'showIndicator',
+    description: 'Show an indicator on the chart, only when the user asks to see it.',
+    parameters: object({ type: text('Indicator', [...AI_INDICATOR_TYPES]), length: number('Period for ema, rsi, atr.') }, ['type']),
+  },
+  {
+    name: 'clearMine',
+    description: 'Remove what the assistant put on the chart. Never touches the drawings or indicators of the user.',
+    parameters: object({ what: text('What to remove', ['drawings', 'indicators']) }, ['what']),
+  },
+  {
+    name: 'proposeWatch',
+    description: 'Show the user a card to start a price alert. Only when the user wants to be alerted. Nothing starts until they press it.',
+    parameters: object({
+      condition: text('When to alert', CONDITIONS),
+      price: number('Price, for every condition except enters_zone.'),
+      zone_low: number('Lower edge, for enters_zone.'),
+      zone_high: number('Upper edge, for enters_zone.'),
+      label: text('Short label.'),
+    }, ['condition', 'label']),
+  },
+];
+
+/** "2026-12-20 19:00" on the clock of the chart: what the user reads on the time axis. */
+export function clockTime(ms, timeZone = 'UTC') {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(ms);
+}
+
+const THAI_DIGITS = /[๐-๙]/g;
+const NUMBER = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
+const MONTH = 'ม\\.ค\\.|ก\\.พ\\.|มี\\.ค\\.|เม\\.ย\\.|พ\\.ค\\.|มิ\\.ย\\.|ก\\.ค\\.|ส\\.ค\\.|ก\\.ย\\.|ต\\.ค\\.|พ\\.ย\\.|ธ\\.ค\\.|คม|ยน|พันธ์|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*';
+const YEAR_BEFORE = new RegExp(`(?:ปี|[พค]\\.?\\s?ศ\\.?|${MONTH}|(?<!\\d)\\d{1,2}[/-])\\s*$`);
+const isYear = (n, before, after) => Number.isInteger(n) && ((n >= 2000 && n <= 2100) || (n >= 2543 && n <= 2643))
+  && (YEAR_BEFORE.test(before) || /^-\d{2}(?!\d)/.test(after));
+
+const tfName = (tf) => ({ 60: '1h', 240: '4h' }[tf] ?? (/^\d+$/.test(tf) ? `${tf}m` : tf));
+
+/** The prices this conversation may use. */
+export class KnownPrices {
+  #exact = new Set();
+  #computed = [];
+  #low = Infinity;
+  #high = -Infinity;
+
+  /** Prices of the market: must be quoted to the digit. */
+  addExact(...values) {
+    for (const v of values) {
+      if (!Number.isFinite(v)) continue;
+      this.#exact.add(v);
+      this.#low = Math.min(this.#low, v);
+      this.#high = Math.max(this.#high, v);
+    }
+  }
+
+  /** Averages and the like have endless digits: the answer may round them, to one decimal at the least. */
+  addComputed(...values) { this.#computed.push(...values.filter(Number.isFinite)); }
+
+  /** What the user wrote may be repeated. */
+  addText(words) { for (const { value } of this.#numbers(words)) this.#exact.add(value); }
+
+  has(value, decimals = 10) {
+    return this.#exact.has(value)
+      || (decimals > 0 && this.#computed.some((v) => Math.abs(v - value) <= 0.5 * 10 ** -decimals + 1e-9));
+  }
+
+  /** Numbers in an answer that read like a price of this market but that nobody supplied, as written. */
+  unknownIn(answer) {
+    if (this.#high < this.#low) return []; // no price was read, so there is nothing to compare with
+    const found = this.#numbers(answer).filter(({ value, written, before, after }) => {
+      if (value < this.#low / 2 || value > this.#high * 2) return false;
+      if (/^\s*(%|เปอร์เซ็นต์)/.test(after) || /:$/.test(before) || /^:\d/.test(after)) return false; // share, clock
+      const decimals = written.split('.')[1]?.length ?? 0;
+      if (this.#high < 100 && decimals < 3) return false; // next to 1.08, "1.5" or "2" is a ratio or a count
+      return !isYear(value, before, after) && !this.has(value, decimals);
+    });
+    return [...new Set(found.map(({ written }) => written))];
+  }
+
+  #numbers(words) {
+    const plain = String(words ?? '').replace(THAI_DIGITS, (d) => d.charCodeAt(0) - 0x0e50);
+    return [...plain.matchAll(NUMBER)].map((m) => ({
+      written: m[0], value: Number(m[0].replaceAll(',', '')),
+      before: plain.slice(Math.max(0, m.index - 12), m.index), after: plain.slice(m.index + m[0].length, m.index + m[0].length + 14),
+    }));
+  }
+}
+
+/** Put a mark in place of prices nobody supplied. */
+export function withoutUnknown(answer, unknown) {
+  const mark = '[ตัดออก]';
+  return [...unknown].sort((a, b) => b.length - a.length).reduce((out, written) => {
+    const literal = written.replace(/[.]/g, '\\.');
+    return out.replace(new RegExp(`(?<![\\d.,])${literal}(?![\\d]|[.,]\\d)`, 'g'), mark);
+  }, String(answer).replace(THAI_DIGITS, (d) => d.charCodeAt(0) - 0x0e50));
+}
+
+/** The tools of one conversation. `getMarket` gives { timeframe, timeZone } of the chart as it is now. */
+export function createToolbox({ getMarket, onStep, known = new KnownPrices() }) {
+  const zones = new Map(); // id -> drawing, from the latest analysis of each timeframe
+  const note = (label) => onStep?.(label);
+  const when = (ms) => clockTime(ms, getMarket().timeZone);
+  const chosen = (tf) => {
+    if (tf != null && !TIMEFRAMES.includes(String(tf))) throw new Error(`timeframe must be one of ${TIMEFRAMES.join(', ')}`);
+    return String(tf ?? getMarket().timeframe);
+  };
+  const mustKnow = (price) => {
+    if (!known.has(price)) throw new Error(`${price} is not a price that a tool returned or the user typed. Read the candles or the structure first.`);
+    return price;
+  };
+
+  const run = {
+    async analyzeStructure({ timeframe: asked }) {
+      const tf = chosen(asked);
+      const candles = await getCandles({ timeframe: tf, limit: ENGINE_CANDLES });
+      const closed = closedCandles(candles, tf);
+      if (closed.length < 20) throw new Error('Not enough closed candles');
+      const result = analyzeCandles(closed, { timeframe: tf });
+      const price = candles.at(-1).close;
+      known.addExact(price, result.last_close);
+      const out = {
+        timeframe: tf, bias: result.bias, price_now: price,
+        last_closed: { time: when(closed.at(-1).time), close: result.last_close },
+        counts: result.summary,
+        swings: result.swings.slice(-8).map((s) => { known.addExact(s.price); return { type: s.type, time: when(s.time), price: s.price }; }),
+      };
+      for (const key of [...zones.keys()]) if (zones.get(key).tf === tf) zones.delete(key);
+      for (const [kind, most] of Object.entries(RECENT)) {
+        out[kind] = result[kind].slice(-most).map((item, i) => {
+          const id = `${tf}:${ID_PREFIX[kind]}${i + 1}`;
+          zones.set(id, { tf, drawing: toDrawing(kind, item, { timeframe: tf }) });
+          const fact = { id, direction: item.direction, time: when(item.time) };
+          if (kind === 'structure') Object.assign(fact, { type: item.type, broken_price: item.price, close: item.close });
+          else if (kind === 'liquidity_sweeps') Object.assign(fact, { side: item.side, swept_price: item.swing_price, wick: item.price, close: item.close });
+          else Object.assign(fact, { top: item.top, bottom: item.bottom, state: item.mitigation_status, ...(item.inverted ? { inverted: true } : {}) });
+          known.addExact(item.price, item.close, item.swing_price, item.top, item.bottom);
+          return fact;
+        });
+      }
+      note(`คำนวณโครงสร้าง ${tfName(tf)} จาก ${closed.length} แท่งที่ปิดแล้ว`);
+      return out;
+    },
+
+    drawZones({ ids }) {
+      const tf = String(getMarket().timeframe);
+      const wanted = [...new Set([].concat(ids ?? []).map((id) => (String(id).includes(':') ? String(id) : `${tf}:${id}`)))].slice(0, 6);
+      const missing = wanted.filter((id) => !zones.has(id));
+      if (!wanted.length || missing.length) throw new Error(`Unknown ids: ${missing.join(', ') || 'none given'}. Call analyzeStructure first and use its ids.`);
+      const drawn = [];
+      const otherTimeframe = [];
+      for (const id of wanted) {
+        const { tf: from, drawing } = zones.get(id);
+        // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
+        if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
+        if (listAiDrawings().some((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time)) continue;
+        addZone({ ...drawing, showOn: [...new Set([from, tf])] });
+        drawn.push(id);
+      }
+      note(`วาด ${drawn.length} รายการบนกราฟ`);
+      return { drawn, ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe. The chart shows ${tf}.` } : {}) };
+    },
+
+    drawLevel({ price, label }) {
+      addZone({ type: 'hline', label: String(label ?? '').slice(0, 18), anchors: [{ price: mustKnow(Number(price)) }], showOn: [String(getMarket().timeframe)] });
+      note(`ตีเส้นที่ ${price}`);
+      return { drawn: price };
+    },
+
+    async readCandles({ timeframe: asked, limit }) {
+      const tf = chosen(asked);
+      const candles = await getCandles({ timeframe: tf, limit: Math.max(10, Math.min(120, Math.round(Number(limit) || 40))) });
+      if (!candles.length) throw new Error('No candles');
+      for (const c of candles) known.addExact(c.open, c.high, c.low, c.close);
+      const forming = closedCandles(candles, tf).length < candles.length;
+      note(`อ่านราคา ${tfName(tf)} ${candles.length} แท่ง`);
+      return {
+        timeframe: tf, columns: ['time', 'open', 'high', 'low', 'close', 'volume'],
+        candles: candles.map((c) => [when(c.time), c.open, c.high, c.low, c.close, c.volume]),
+        last_candle: forming ? `still forming, closes ${when(candles.at(-1).time + tfToMs(tf))}` : 'closed',
+      };
+    },
+
+    async readIndicators({ timeframe: asked, indicators }) {
+      const tf = chosen(asked);
+      const { results, lastClose, warnings } = await getIndicators({ timeframe: tf, indicators });
+      known.addExact(lastClose);
+      for (const r of results) {
+        if (r.type === 'ema') known.addComputed(r.value, r.prev);
+        if (r.type === 'atr') known.addComputed(r.value, r.prev);
+        if (r.type === 'vpvr') known.addComputed(r.poc, r.vah, r.val, r.range?.low, r.range?.high);
+      }
+      note(`อ่านอินดิเคเตอร์ ${tfName(tf)}: ${results.map((r) => r.type.toUpperCase() + (r.length ?? '')).join(', ')}`);
+      return { timeframe: tf, last_price: lastClose, results: results.map(({ nativeType, stopDistance, ...r }) => r), warnings };
+    },
+
+    showIndicator({ type, length }) {
+      const { indicator } = addIndicator({ type, length });
+      note(`เปิด ${indicator.title}`);
+      return { shown: indicator.title };
+    },
+
+    clearMine({ what }) {
+      const { removed } = what === 'indicators' ? clearAiIndicators() : clearAiDrawings();
+      note(`ลบ${what === 'indicators' ? 'อินดิเคเตอร์' : 'โซน'}ที่ AI ใส่ ${removed.length} รายการ`);
+      return { removed: removed.length };
+    },
+
+    proposeWatch({ condition, price, zone_low: low, zone_high: high, label }) {
+      const zone = condition === 'enters_zone';
+      proposeWatch({ condition, price: zone ? [mustKnow(Number(low)), mustKnow(Number(high))] : mustKnow(Number(price)), label: String(label ?? '').slice(0, 40) });
+      note('เตรียมการ์ดแจ้งเตือนให้กดเริ่มเอง');
+      return { shown: 'A card waits for the user to press Start watching.' };
+    },
+  };
+
+  return {
+    known,
+    /** Never throws: the model reads the error and can correct itself. */
+    async call(name, args) {
+      if (!Object.hasOwn(run, name)) return { error: `Unknown tool: ${name}` };
+      try {
+        refuseDuringReplay(); // one may have started since the question
+        return await run[name](args && typeof args === 'object' ? args : {});
+      } catch (err) {
+        return { error: err?.message || String(err) };
+      }
+    },
+  };
+}

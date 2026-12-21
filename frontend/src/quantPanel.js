@@ -7,7 +7,7 @@
  * Step 2 (free): "เครื่องคำนวณแผน" -> user enters/drags Entry/SL/TP/Risk themselves; computes R:R
  *   and Position Size. AI never picks entries/exits.
  */
-import { PROVIDERS, loadQuantConfig, saveQuantConfig, explainStructureWithProvider } from './quantAgent.js';
+import { PROVIDERS, loadQuantConfig, saveQuantConfig, explainStructureWithProvider, askQuant } from './quantAgent.js';
 import { parseSymbol } from './marketData.js';
 import { ANALYSIS_MODES, getAnalysisMode, setAnalysisMode } from './analysisMode.js';
 import { fetchFreeQuota, FREE_QUOTA_LIMIT, QUOTA_EXHAUSTED_MESSAGE } from './freeQuota.js';
@@ -104,6 +104,9 @@ const css = `
 .nbq-bubble{max-width:100%;padding:8px 10px;border-radius:8px;word-break:break-word;white-space:pre-wrap;font-size:11.5px}
 .nbq-msg.assistant .nbq-bubble{background:#151b28;color:#e2e8f0;border:1px solid #242c3e;border-bottom-left-radius:2px}
 .nbq-msg.error .nbq-bubble{background:#2d1518;color:#fca5a5;border:1px solid #7f1d1d}
+.nbq-suggest{display:flex;flex-wrap:wrap;gap:5px}
+.nbq-suggest button{padding:5px 10px;border:1px solid #1e2a40;border-radius:999px;background:transparent;color:#93c5fd;font:11px/1.2 system-ui,sans-serif;cursor:pointer}
+.nbq-suggest button:hover{background:#172033}
 .nbq-progress{display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:8px;background:#0b0e14;border:1px solid #1e2536;color:#93c5fd;font-size:11px}
 .nbq-spin{width:12px;height:12px;border:2px solid #334155;border-top-color:#60a5fa;border-radius:50%;animation:nbq-spin .8s linear infinite;flex-shrink:0}
 @keyframes nbq-spin{to{transform:rotate(360deg)}}
@@ -165,6 +168,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   let analysisMode = proMode ? getAnalysisMode() : 'smc';
   const quota = { remaining: FREE_QUOTA_LIMIT, limit: FREE_QUOTA_LIMIT, resetAt: null };
   let lastStructure = null;
+  let chat = []; // owner mode: the conversation so far, as the assistant gets it
   const structureDrawingIds = [];
   let calcDrawingId = null;
   let calcChart = null;
@@ -547,7 +551,8 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     autoResizeComposer();
     closePlusMenu();
     addMessage('user', text);
-    if (chartChanged || wantsNewAnalysis) await runStepOne();
+    if (hasKey()) await runAsk(text); // owner mode with an own key: a real answer to the question
+    else if (chartChanged || wantsNewAnalysis) await runStepOne();
     else await runExplain();
   }
 
@@ -766,6 +771,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
         mode: analysisMode,
         lookback: 2,
         previousDrawingIds: structureDrawingIds,
+        inBrowser: proMode, // owner mode has no server to ask
         onStage: (_stage, label) => progress.update(label),
         signal: abortCtrl.signal,
       });
@@ -791,6 +797,46 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
       abortCtrl = null;
       setBusy(false);
     }
+  }
+
+  /** Owner mode: let the assistant read the chart with its tools and answer the question itself. */
+  async function runAsk(question) {
+    setBusy(true);
+    abortCtrl = new AbortController();
+    const conversation = chat;
+    const progress = createProgress('กำลังคิด...');
+    const steps = [];
+    try {
+      const { text, suggestions, removed } = await askQuant({
+        question, config, history: chat.slice(),
+        getMarket: () => ({ ...getChartInfo(), timeZone: ws.active.chart.renderer.get('timezone') || 'UTC' }),
+        onStep: (label) => { steps.push(label); progress.update(label); },
+        onPhase: (label) => progress.update(label),
+        signal: abortCtrl.signal,
+      });
+      if (chat === conversation) chat.push({ role: 'user', text: question }, { role: 'assistant', text }); // not after "clear"
+      progress.remove();
+      addMessage('assistant', text, steps.length ? `สิ่งที่ทำ: ${steps.join(' · ')}` : 'ตอบจากความรู้ทั่วไป ไม่ได้อ่านกราฟ');
+      if (removed.length) addMessage('error', `ตัดราคาออก ${removed.length} จุด เพราะไม่พบในข้อมูลที่อ่านมา อย่าใช้ส่วนนั้นตัดสินใจครับ`);
+      addSuggestions(suggestions);
+    } catch (err) {
+      progress.remove();
+      if (err?.name === 'AbortError') addMessage('error', 'ยกเลิกแล้ว');
+      else addMessage('error', err?.message || String(err), 'AI ตอบไม่สำเร็จ');
+    } finally {
+      abortCtrl = null;
+      setBusy(false);
+      window.dispatchEvent(new CustomEvent('nbc:ai-drawings-changed'));
+    }
+  }
+
+  function addSuggestions(items) {
+    if (!items.length) return;
+    const row = el('div', { className: 'nbq-suggest' }, ...items.map((item) => el('button', {
+      type: 'button', textContent: item, onclick: () => { if (running) return; composerInput.value = item; void sendTypedMessage(); },
+    })));
+    msgs.append(row);
+    scrollBottom();
   }
 
   async function runExplain() {
@@ -898,6 +944,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   };
   clearBtn.onclick = () => {
     if (running) abortCtrl?.abort();
+    chat = [];
     stopPricePick();
     closePlusMenu();
     renderWelcome();
