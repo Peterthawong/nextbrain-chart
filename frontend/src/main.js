@@ -43,7 +43,7 @@ const providers = mode === 'binance'
   : cfg.providers();
 
 // Single chart + browser-style tabs (public: BTCUSDT/ETHUSDT only; pro: add/close tabs).
-const { tabs: initialTabs, activeId } = getInitialTabs({
+const { tabs: initialTabs, activeId, ownerMarketsAdded } = getInitialTabs({
   proMode,
   mode,
   defaultSymbols: cfg.symbols,
@@ -57,6 +57,7 @@ const ws = new VelaWorkspace('#app', {
   timeframe: activeTab.timeframe,
   theme: 'dark',
   locale: 'th',
+  ...(proMode ? { timezone: 'Asia/Bangkok' } : {}), // a clock picked later is saved with the layout
   live: true,
   cells: { main: { symbol: activeTab.symbol, timeframe: activeTab.timeframe } },
   providers,
@@ -78,6 +79,7 @@ mountChartTabs({
   container: topBar.tabsSlot,
   tabs: initialTabs,
   activeId,
+  ownerMarketsAdded,
   defaultSymbols: mode === 'mt5' ? cfg.symbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'PAXGUSDT'],
 });
 mountReplay(ws); // ⏪ rewind and reveal bar by bar

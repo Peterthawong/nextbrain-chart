@@ -2,6 +2,7 @@
  * Browser-style chart tabs in the top bar.
  * - Public mode: fixed tabs BTCUSDT 15m and ETHUSDT 15m (Binance only).
  * - Pro mode (?pro=1): add/close tabs for other symbols/timeframes, persisted in localStorage.
+ *   Its first tabs are gold and XYZ100 from Hyperliquid (see OWNER_TABS).
  * Switching a tab calls chart.setMarket({ symbol, timeframe }) on the single workspace chart;
  * per-symbol drawings are handled by drawingsPerSymbol.js.
  */
@@ -11,6 +12,13 @@ export const PUBLIC_TABS = [
   { id: 'public-btc', ticker: 'BTCUSDT', symbol: 'binance:BTCUSDT', timeframe: '15' },
   { id: 'public-eth', ticker: 'ETHUSDT', symbol: 'binance:ETHUSDT', timeframe: '15' },
 ];
+/**
+ * Owner mode starts with these. Both are Hyperliquid perpetuals that trade around the clock, so prices differ
+ * from a broker's XAUUSD and US100. XYZ100 is that venue's own index of 100 large US companies, not the Nasdaq-100.
+ */
+const OWNER_TABS = [['hyperliquid:xyz:GOLD', '240'], ['hyperliquid:xyz:XYZ100', '15']];
+const OWNER_TABS_KEY = 'nb_owner_markets';
+const TAB_NAMES = { 'hyperliquid:xyz:GOLD': 'ทอง', 'hyperliquid:xyz:XYZ100': 'XYZ100' };
 const TAB_TIMEFRAMES = ['1', '5', '15', '30', '60', '240', '1D', '1W'];
 const STORAGE_PREFIX = 'nb_pro_tabs_';
 
@@ -64,11 +72,22 @@ function saveProState(mode, tabs, activeId) {
   } catch { /* storage unavailable */ }
 }
 
+function ownerMarketsAdded() {
+  try { return localStorage.getItem(OWNER_TABS_KEY) === '1'; } catch { return true; }
+}
+
 export function getInitialTabs({ proMode, mode, defaultSymbols = [] }) {
   if (!proMode) {
     return { tabs: PUBLIC_TABS.map((t) => ({ ...t })), activeId: PUBLIC_TABS[0].id };
   }
   const saved = loadProState(mode);
+  if (mode !== 'mt5' && !ownerMarketsAdded()) {
+    const owner = OWNER_TABS.map(([symbol, timeframe]) => makeTab(symbol, timeframe));
+    const others = saved?.tabs ?? defaultSymbols.map((symbol) => makeTab(symbol));
+    const known = new Set(others.map((t) => t.symbol));
+    const tabs = [...owner.filter((t) => !known.has(t.symbol)), ...others];
+    return { tabs, activeId: tabs.find((t) => t.symbol === OWNER_TABS[0][0]).id, ownerMarketsAdded: true };
+  }
   if (saved) return saved;
   const fallbackProvider = mode === 'mt5' ? 'mt5' : 'binance';
   const symbols = Array.isArray(defaultSymbols) && defaultSymbols.length
@@ -117,7 +136,7 @@ const CSS = `
 }
 `;
 
-export function mountChartTabs({ ws, proMode, mode, container, tabs, activeId, defaultSymbols = [] }) {
+export function mountChartTabs({ ws, proMode, mode, container, tabs, activeId, defaultSymbols = [], ownerMarketsAdded: added = false }) {
   if (!container) return null;
   if (!document.getElementById('nbc-tabs-css')) {
     document.head.append(Object.assign(document.createElement('style'), { id: 'nbc-tabs-css', textContent: CSS }));
@@ -294,7 +313,7 @@ export function mountChartTabs({ ws, proMode, mode, container, tabs, activeId, d
         title: `${tab.symbol} · ${fmtTf(tab.timeframe)}`,
       });
       btn.setAttribute('aria-selected', tab.id === active ? 'true' : 'false');
-      btn.append(Object.assign(document.createElement('span'), { textContent: `${tab.ticker} ${fmtTf(tab.timeframe)}` }));
+      btn.append(Object.assign(document.createElement('span'), { textContent: `${TAB_NAMES[tab.symbol] ?? tab.ticker} ${fmtTf(tab.timeframe)}` }));
       if (proMode) {
         const close = Object.assign(document.createElement('span'), {
           className: 'nbc-tab-close',
@@ -357,6 +376,16 @@ export function mountChartTabs({ ws, proMode, mode, container, tabs, activeId, d
   } catch { /* workspace not ready */ }
 
   renderTabs();
+  if (added) void showOwnerMarkets(active);
+
+  /** First visit in owner mode since the gold tab exists: open it, on a Thai clock. A saved chart layout would win otherwise. */
+  async function showOwnerMarkets(goldTab) {
+    persist();
+    await ws.active.chart.ready();
+    ws.setTimezone('Asia/Bangkok');
+    activateTab(goldTab);
+    try { localStorage.setItem(OWNER_TABS_KEY, '1'); } catch { /* storage unavailable */ }
+  }
 
   return {
     getActiveTab: () => stateTabs.find((t) => t.id === active) ?? stateTabs[0],
