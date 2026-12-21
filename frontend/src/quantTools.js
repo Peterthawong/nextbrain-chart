@@ -304,9 +304,11 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         if (!Object.hasOwn(run, name)) throw new Error(`Unknown tool: ${name}`);
         refuseDuringReplay(); // one may have started since the question
         const output = await run[name](input);
+        sameMarket(getMarket, symbol); // the data came back while the chart moved on: the AI must not get it
         onTool?.({ id, title, input, output });
         return output;
       } catch (err) {
+        if (err?.name === 'MarketChanged') throw err;
         const error = err?.message || String(err);
         onTool?.({ id, title, input, error });
         return { error };

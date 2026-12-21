@@ -446,6 +446,7 @@ export async function askQuant({ question, history = [], getMarket, config, onTo
   });
 
   let answer = await ask(earlier, question);
+  sameMarket(getMarket, market.symbol); // before paying for a second answer
   let unknown = toolbox.known.unknownIn(answer);
   if (unknown.length) {
     onPhase?.('พบราคาที่ไม่มีที่มา กำลังให้ตอบใหม่...');
