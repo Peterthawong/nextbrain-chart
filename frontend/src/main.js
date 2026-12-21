@@ -16,6 +16,7 @@ import { mountQuantPanel } from './quantPanel.js';
 import { mountIcPartnersLink } from './partnerLink.js';
 import { mountCtraderAuth } from './ctraderAuth.js';
 import { mountTransparencyBadge } from './transparencyModal.js';
+import { mountReplay } from './replay.js';
 import { mountLegalFooter } from './legalFooter.js';
 import { finishGoogleLogin } from './login.js';
 
@@ -79,6 +80,7 @@ mountChartTabs({
   activeId,
   defaultSymbols: mode === 'mt5' ? cfg.symbols : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'PAXGUSDT'],
 });
+mountReplay(ws); // ⏪ rewind and reveal bar by bar
 mountClearAiDrawingsButton(ws); // toolbar row 2: clear AI/SMC drawings only (user drawings stay)
 // --- Hidden in ALL modes for V1.0 (kept for future activation) ---
 // mountIcPartnersLink(); // optional IC Markets cTrader link (floating bottom-right)
