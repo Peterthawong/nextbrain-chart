@@ -37,9 +37,14 @@ function chartOf(cell) {
 const defaultProvider = () => (getMode() === 'mt5' ? 'mt5' : 'binance');
 const isNum = (n) => typeof n === 'number' && Number.isFinite(n);
 
-/** The active chart's cell, to keep working on that chart when the user clicks another; null on a single chart. */
+/** The active chart's cell id ('main' on a single chart), to keep working on that chart when the user clicks another. */
 export function activeCell() {
   return ws?.active?.id ?? null;
+}
+
+/** Whether a cell is still on screen: a layout change closes cells. */
+export function cellOpen(cell) {
+  return !cell || Boolean(ws?.cell?.(cell));
 }
 
 /** Whether a chart is replaying the past. */

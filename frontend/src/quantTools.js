@@ -5,7 +5,7 @@
  * the tools returned in this conversation or the user typed. It has no tool for entries, stops or targets.
  */
 import {
-  AI_INDICATOR_TYPES, activeCell, addIndicator, addZone, animateAiDrawing, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, isReplaying, listAiDrawings, proposeWatch, refuseDuringReplay,
+  AI_INDICATOR_TYPES, activeCell, addIndicator, cellOpen, addZone, animateAiDrawing, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, isReplaying, listAiDrawings, proposeWatch, refuseDuringReplay,
 } from './aiTools.js';
 import { closedCandles } from './localAlerts.js';
 import { tfToMs } from './marketData.js';
@@ -179,6 +179,12 @@ export function sameMarket(getMarket, symbol) {
   if (getMarket().symbol !== symbol) throw Object.assign(new Error(MARKET_CHANGED), { name: 'MarketChanged' });
 }
 
+/** Stop always ends the question, whatever reason it was given: an AbortError. */
+export function abortError(signal) {
+  const reason = signal?.reason;
+  return reason?.name === 'AbortError' ? reason : Object.assign(new Error(typeof reason === 'string' ? reason : 'Aborted'), { name: 'AbortError' });
+}
+
 /**
  * The tools of one question, on the market the chart shows when they are made.
  * @param {() => {symbol:string, timeframe:string, timeZone:string}} opts.getMarket the chart as it is now
@@ -188,11 +194,7 @@ export function sameMarket(getMarket, symbol) {
  */
 export function createToolbox({ getMarket, onTool, signal, known = new KnownPrices() }) {
   const { symbol } = getMarket();
-  /** Stop always ends the question, whatever reason it was given. */
-  const stopped = () => {
-    const reason = signal?.reason;
-    return reason?.name === 'AbortError' ? reason : Object.assign(new Error(typeof reason === 'string' ? reason : 'Aborted'), { name: 'AbortError' });
-  };
+  const stopped = () => abortError(signal);
   const zones = new Map(); // id -> drawing, from the latest analysis of each timeframe
   let calls = 0;
   let title = ''; // of the use in progress; the model's calls run one after the other
@@ -298,6 +300,7 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
       const interrupted = () => {
         sameMarket(getMarket, symbol);
         if (signal?.aborted) throw stopped();
+        if (!cellOpen(cell)) return 'closed';
         if (isReplaying(cell)) return 'replay';
         const onChart = new Set(listAiDrawings(on).map((d) => d.id));
         return mine.some((d) => !onChart.has(d)) ? 'cleared' : null;
@@ -319,12 +322,19 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
         drawn.push(id);
         cursor = (await animateAiDrawing(added.id, { from: cursor, cell, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol })) ?? cursor;
       }
-      why ??= interrupted(); // the last drawing too
-      note(why === 'cleared' ? 'หยุดวาด เพราะผู้ใช้ล้างโซน' : why === 'replay' ? 'หยุดวาด เพราะเริ่ม Replay' : drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
+      if (!why) { // during the last drawing: nothing was left out
+        why = interrupted();
+        if (why === 'replay') why = 'replay_after';
+      }
+      note({
+        cleared: 'หยุดวาด เพราะผู้ใช้ล้างโซน', replay: 'หยุดวาด เพราะเริ่ม Replay', replay_after: 'วาดครบ แต่ซ่อนไว้ระหว่าง Replay', closed: 'หยุดวาด เพราะกราฟถูกปิด',
+      }[why] ?? (drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว'));
       return {
         drawn,
         ...(why === 'cleared' ? { cleared_by_user: true } : {}),
         ...(why === 'replay' ? { stopped_for_replay: true } : {}),
+        ...(why === 'replay_after' ? { replay_started: true } : {}),
+        ...(why === 'closed' ? { chart_closed: true } : {}),
         ...(already.length ? { already_on_chart: already } : {}),
         ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}),
       };

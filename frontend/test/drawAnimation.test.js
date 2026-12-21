@@ -133,9 +133,10 @@ describe('drawing as if by hand', () => {
   });
 
   it('leaves no timer behind once a frame was painted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.stubGlobal('requestAnimationFrame', (cb) => { cb(0); return 1; });
-    const cleared = vi.spyOn(globalThis, 'clearTimeout');
     await nextFrame();
-    expect(cleared).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
   });
 });

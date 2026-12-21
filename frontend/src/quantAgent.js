@@ -4,7 +4,7 @@
  * (no server of ours). What the model can do on the chart, and the check on its prices, are in quantTools.js.
  */
 import { getCandles } from './aiTools.js';
-import { TOOL_DEFS, clockTime, createToolbox, sameMarket, withoutUnknown } from './quantTools.js';
+import { TOOL_DEFS, abortError, clockTime, createToolbox, sameMarket, withoutUnknown } from './quantTools.js';
 
 export const CONFIG_KEY = 'nextbrain.quant.config';
 
@@ -207,7 +207,7 @@ async function fetchJson(url, opts, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
   let timedOut = false;
   const onParentAbort = () => ctrl.abort(signal?.reason);
   if (signal) {
-    if (signal.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    if (signal.aborted) throw abortError(signal);
     signal.addEventListener('abort', onParentAbort, { once: true });
   }
   const timer = setTimeout(() => {
@@ -222,7 +222,8 @@ async function fetchJson(url, opts, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
     if (timedOut) {
       throw new Error(`โมเดลตอบช้าเกิน ${Math.round(timeoutMs / 1000)} วินาที — ลองเปลี่ยนเป็นโมเดลที่เร็วกว่า หรือลองใหม่อีกครั้ง`);
     }
-    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    if (signal?.aborted) throw abortError(signal);
+    if (err?.name === 'AbortError') throw err;
     throw new Error(`เชื่อมต่อผู้ให้บริการ LLM ไม่ได้ (อาจติด CORS หรือเครือข่าย): ${err?.message || err}`);
   } finally {
     clearTimeout(timer);
