@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AI_GROUP_ID, initAiTools } from '../src/aiTools.js';
 import { askQuant } from '../src/quantAgent.js';
-import { KnownPrices, TOOL_DEFS, createToolbox, withoutUnknown } from '../src/quantTools.js';
+import { KnownPrices, TOOL_DEFS, clockTime, createToolbox, withoutUnknown } from '../src/quantTools.js';
 
 const MIN15 = 900_000;
 const NOW = Date.UTC(2026, 11, 20, 12, 5); // the 12:00 candle is still forming
@@ -165,8 +165,10 @@ describe('tools', () => {
     const london = out.killzones.find((k) => k.name === 'London' && k.day === 'วันเทรดก่อน');
     expect(london).toMatchObject({ id: 'kz:london:prev', state: 'จบแล้ว', high: expect.any(Number) });
     expect(await use('drawZones', { ids: ['key:pdh', london.id] })).toEqual({ drawn: ['key:pdh', london.id] });
-    expect(drawings.map((d) => d.type)).toEqual(['hline', 'box']);
+    expect(drawings.map((d) => d.type)).toEqual(['hray', 'box']);
     expect(drawings[0].anchors[0].price).toBe(out.previous_day.high.price);
+    expect(clockTime(drawings[0].anchors[0].time, 'Asia/Bangkok')).toBe(out.previous_day.high.time); // starts where it formed
+    expect(drawings[1].style).toMatchObject({ fillColor: expect.stringMatching(/^rgba\(255, 152, 0/) }); // killzone tone
     expect([out.previous_day.high.price, london.high, london.low].every((p) => known.has(p))).toBe(true);
   });
 
@@ -198,6 +200,29 @@ describe('tools', () => {
     expect(out.price_now_candle).toBe('ยังไม่ปิด');
     const states = [...out.fvgs, ...out.order_blocks].map((z) => z.state);
     expect(states.every((st) => ['ยังไม่ถูกทดสอบ', 'ถูกทดสอบบางส่วน', 'ถูกทดสอบแล้ว'].includes(st))).toBe(true);
+  });
+
+  it('pass on a broken trend in Thai, with the prices it quotes known', async () => {
+    // 15m candles that step up (higher lows) and then close below the last higher low.
+    const points = [3600, 3500, 3640, 3560, 3680, 3600, 3720, 3580];
+    const rows = [];
+    let t = Math.floor(NOW / MIN15) * MIN15 - points.length * 8 * MIN15;
+    for (let k = 1; k < points.length; k += 1) {
+      for (let i = 0; i < 8; i += 1) {
+        const p0 = points[k - 1] + ((points[k] - points[k - 1]) * (i + 0.3)) / 8;
+        const p1 = points[k - 1] + ((points[k] - points[k - 1]) * (i + 1)) / 8;
+        rows.push({ t, o: `${p0}`, h: `${Math.max(p0, p1)}`, l: `${Math.min(p0, p1)}`, c: `${p1}`, v: '5' });
+        t += MIN15;
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(rows))));
+    const { call: use, known } = createToolbox({ getMarket: () => market });
+    const { big_picture: big, liquidity_sweeps: sweeps } = await use('analyzeStructure');
+    expect(big).toMatchObject({ trend: 'ยังไม่ชัด', broke: { was: 'ขาขึ้น', holding: { price: 3600 } } });
+    expect(big.broke.closed_beyond_at).toMatch(/^2026-12-/);
+    expect(known.has(big.broke.holding.price)).toBe(true);
+    expect(big).not.toHaveProperty('holding');
+    expect(sweeps.every((sw) => ['ขาขึ้น', 'ขาลง'].includes(sw.direction))).toBe(true);
   });
 
   it('say the state of killzones and the day in Thai', async () => {
@@ -247,9 +272,45 @@ describe('tools', () => {
     const low = box().anchors[1].price;
     box().anchors[1] = { ...box().anchors[1], price: low + 5 }; // as drawn while it was forming
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
-    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'hline', 'orderblock']);
+    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'hray', 'orderblock']);
     expect(box().anchors[1].price).toBe(low);
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: [], already_on_chart: ['kz:london:prev'] });
+  });
+
+  it('draw each zone by hand, one after another, in the browser', async () => {
+    world();
+    const shown = [];
+    const cross = [];
+    chart.drawings.setExternalDrag = (docs) => shown.push(docs);
+    chart.renderer = { setExternalCrosshair: (time, price = null) => cross.push(time == null ? null : { time, price }) };
+    let t = 0;
+    vi.stubGlobal('performance', { now: () => (t += 100) });
+    vi.stubGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'kz:london:prev'] })).toEqual({ drawn: ['key:pdh', 'kz:london:prev'] });
+    expect(drawings.map((d) => d.type)).toEqual(['hray', 'box']);
+    const boxFrames = shown.filter((docs) => docs?.[0]?.type === 'box' && docs[0].visible !== false);
+    expect(boxFrames.length).toBeGreaterThan(2); // it grew
+    expect(shown.filter((docs) => docs === null)).toHaveLength(2); // and each one came back as itself
+    expect(shown.at(-1)).toBeNull();
+    expect(cross.at(-1)).toBeNull();
+    const pdh = drawings[0].anchors[0];
+    expect(cross).toContainEqual({ time: pdh.time, price: pdh.price }); // the crosshair went to the PDH
+  });
+
+  it('draw nothing more on the next chart when the tab switches while a zone is being drawn', async () => {
+    world();
+    let now = { ...market, timeframe: '60' };
+    chart.drawings.setExternalDrag = () => {};
+    chart.renderer = { setExternalCrosshair: () => { now = { ...now, symbol: 'binance:BTCUSDT' }; } };
+    let t = 0;
+    vi.stubGlobal('performance', { now: () => (t += 100) });
+    vi.stubGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+    const { call: use } = createToolbox({ getMarket: () => now });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).rejects.toThrow('เปลี่ยนกราฟ');
+    expect(drawings).toHaveLength(1);
   });
 
   it('do nothing once a replay started', async () => {
@@ -347,6 +408,7 @@ describe('a question', () => {
     expect(prompt).toContain('big_picture');
     expect(prompt).toMatch(/ประโยคแรก.*ข้อสรุป/);
     expect(prompt).toContain('รวมไม่เกิน 6 บรรทัด');
+    expect(prompt).toContain('ไม่เขียนราคาเดียวกันซ้ำ');
     expect(lastResults(sent[1])[0]).toMatchObject({ timeframe: '15' });
     expect(answer).toEqual({ text: 'โครงสร้างเป็นขาขึ้น', suggestions: ['ก', 'ข', 'ค'], removed: [] });
     expect(steps).toMatchObject([

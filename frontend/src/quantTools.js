@@ -5,7 +5,7 @@
  * the tools returned in this conversation or the user typed. It has no tool for entries, stops or targets.
  */
 import {
-  AI_INDICATOR_TYPES, addIndicator, addZone, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, listAiDrawings, proposeWatch, refuseDuringReplay,
+  AI_INDICATOR_TYPES, addIndicator, addZone, animateAiDrawing, clearAiDrawings, clearAiIndicators, getCandles, getIndicators, listAiDrawings, proposeWatch, refuseDuringReplay,
 } from './aiTools.js';
 import { closedCandles } from './localAlerts.js';
 import { tfToMs } from './marketData.js';
@@ -254,7 +254,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
       for (const key of [...zones.keys()]) if (/^(key|kz):/.test(key)) zones.delete(key);
       const keep = (id, drawing, ...prices) => { known.addExact(...prices); zones.set(id, { tf: null, drawing }); };
       const level = (id, name, price, time) => {
-        keep(id, { type: 'hline', label: `${name} ${price}`, anchors: [{ time, price }], showOn: INTRADAY }, price);
+        keep(id, { type: 'hray', label: `${name} ${price}`, anchors: [{ time, price }], showOn: INTRADAY }, price);
         return { id, price, time: when(time) };
       };
       const range = (r, high, low) => r && { high: level(high[0], high[1], r.high, r.high_time), low: level(low[0], low[1], r.low, r.low_time) };
@@ -275,15 +275,17 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
       return out;
     },
 
-    drawZones({ ids }) {
+    async drawZones({ ids }) {
       const tf = String(getMarket().timeframe);
       const wanted = [...new Set([].concat(ids ?? []).map((id) => (String(id).includes(':') ? String(id) : `${tf}:${id}`)))].slice(0, 6);
       const missing = wanted.filter((id) => !zones.has(id));
       if (!wanted.length || missing.length) throw new Error(`Unknown ids: ${missing.join(', ') || 'none given'}. Call analyzeStructure first and use its ids.`);
       const drawn = [];
+      let cursor = null; // where the crosshair stopped: the next drawing starts from there
       const already = [];
       const otherTimeframe = [];
       for (const id of wanted) {
+        sameMarket(getMarket, symbol); // drawing takes time now: the chart may have moved on since the last one
         const { tf: from, drawing } = zones.get(id);
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
@@ -293,8 +295,9 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         const killzone = !from && drawing.type === 'box';
         if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
         if (earlier.length) clearAiDrawings(earlier.map((d) => d.id)); // a killzone that grew since: replace it
-        addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
+        const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
         drawn.push(id);
+        cursor = (await animateAiDrawing(added.id, { from: cursor, stop: () => getMarket().symbol !== symbol })) ?? cursor;
       }
       note(drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
       return { drawn, ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}) };
