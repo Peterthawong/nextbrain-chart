@@ -188,10 +188,14 @@ describe('tools', () => {
     expect(out).not.toHaveProperty('bias');
     expect(['ขาขึ้น', 'ขาลง', 'ยังไม่มี']).toContain(out.latest_break);
     expect(['ขาขึ้น', 'ขาลง', 'ยังไม่ชัด']).toContain(out.big_picture.trend);
-    expect(out.big_picture.sequence.every((l) => ['HH', 'HL', 'LH', 'LL'].includes(l))).toBe(true);
+    expect(out.big_picture.sequence.every((l) => ['HH', 'HL', 'LH', 'LL', 'EQH', 'EQL'].includes(l))).toBe(true);
     const steps = [...out.big_picture.highs_above, ...out.big_picture.lows_below];
     expect(steps.length).toBeGreaterThan(0);
     expect(steps.every((s) => known.has(s.price) && /^2026-12-/.test(s.time))).toBe(true);
+    expect([...out.structure, ...out.fvgs, ...out.order_blocks].every((z) => ['ขาขึ้น', 'ขาลง'].includes(z.direction))).toBe(true);
+    expect(out.swings.every((sw) => ['ยอด', 'ก้น'].includes(sw.type))).toBe(true);
+    expect(out.last_closed).toHaveProperty('close');
+    expect(out.price_now_candle).toBe('ยังไม่ปิด');
     const states = [...out.fvgs, ...out.order_blocks].map((z) => z.state);
     expect(states.every((st) => ['ยังไม่ถูกทดสอบ', 'ถูกทดสอบบางส่วน', 'ถูกทดสอบแล้ว'].includes(st))).toBe(true);
   });
