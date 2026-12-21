@@ -44,7 +44,7 @@ export function activeCell() {
 
 /** Whether a cell is still on screen: a layout change closes cells. */
 export function cellOpen(cell) {
-  return !cell || Boolean(ws?.cell?.(cell));
+  return cell == null || Boolean(ws?.cell?.(cell));
 }
 
 /** Whether a chart is replaying the past. */

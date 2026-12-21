@@ -182,7 +182,7 @@ export function sameMarket(getMarket, symbol) {
 /** Stop always ends the question, whatever reason it was given: an AbortError. */
 export function abortError(signal) {
   const reason = signal?.reason;
-  return reason?.name === 'AbortError' ? reason : Object.assign(new Error(typeof reason === 'string' ? reason : 'Aborted'), { name: 'AbortError' });
+  return reason?.name === 'AbortError' ? reason : Object.assign(new Error(typeof reason === 'string' ? reason : reason?.message || 'Aborted'), { name: 'AbortError' });
 }
 
 /**
@@ -298,8 +298,8 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
       let why = null; // why it stopped early
       // Drawing takes time now: Stop, a replay, a cleared chart or another market may come between two drawings.
       const interrupted = () => {
+        if (signal?.aborted) throw stopped(); // Stop first, as in call(): the user meant to stop
         sameMarket(getMarket, symbol);
-        if (signal?.aborted) throw stopped();
         if (!cellOpen(cell)) return 'closed';
         if (isReplaying(cell)) return 'replay';
         const onChart = new Set(listAiDrawings(on).map((d) => d.id));
@@ -320,14 +320,14 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
         const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn, cell });
         mine.push(added.id);
         drawn.push(id);
-        cursor = (await animateAiDrawing(added.id, { from: cursor, cell, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol })) ?? cursor;
+        cursor = (await animateAiDrawing(added.id, { from: cursor, cell, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol || !cellOpen(cell) })) ?? cursor;
       }
       if (!why) { // during the last drawing: nothing was left out
         why = interrupted();
         if (why === 'replay') why = 'replay_after';
       }
       note({
-        cleared: 'หยุดวาด เพราะผู้ใช้ล้างโซน', replay: 'หยุดวาด เพราะเริ่ม Replay', replay_after: 'วาดครบ แต่ซ่อนไว้ระหว่าง Replay', closed: 'หยุดวาด เพราะกราฟถูกปิด',
+        cleared: 'หยุดวาด เพราะผู้ใช้ล้างโซน', replay: 'หยุดวาด เพราะเริ่ม Replay', replay_after: 'วาดครบ แต่ซ่อนไว้ระหว่าง Replay', closed: 'กราฟที่วาดถูกปิดไปแล้ว',
       }[why] ?? (drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว'));
       return {
         drawn,
@@ -404,6 +404,7 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
       onTool?.({ id, title, input });
       try {
         if (!Object.hasOwn(run, name)) throw new Error(`Unknown tool: ${name}`);
+        if (signal?.aborted) throw stopped(); // Stop came between two tools: run no more
         refuseDuringReplay(); // one may have started since the question
         const output = await run[name](input);
         if (signal?.aborted) throw stopped(); // pressed while the tool ran: it must not show as done

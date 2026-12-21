@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { animateDrawing, nextFrame } from '../src/drawAnimation.js';
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const T0 = Date.UTC(2026, 11, 21, 7);
 const HOUR = 3_600_000;
@@ -137,6 +137,5 @@ describe('drawing as if by hand', () => {
     vi.stubGlobal('requestAnimationFrame', (cb) => { cb(0); return 1; });
     await nextFrame();
     expect(vi.getTimerCount()).toBe(0);
-    vi.useRealTimers();
   });
 });

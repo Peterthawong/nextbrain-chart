@@ -219,10 +219,10 @@ async function fetchJson(url, opts, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
     res = await fetch(url, { ...opts, signal: ctrl.signal });
   } catch (err) {
+    if (signal?.aborted) throw abortError(signal); // the user's Stop wins over a timeout at the same moment
     if (timedOut) {
       throw new Error(`โมเดลตอบช้าเกิน ${Math.round(timeoutMs / 1000)} วินาที — ลองเปลี่ยนเป็นโมเดลที่เร็วกว่า หรือลองใหม่อีกครั้ง`);
     }
-    if (signal?.aborted) throw abortError(signal);
     if (err?.name === 'AbortError') throw err;
     throw new Error(`เชื่อมต่อผู้ให้บริการ LLM ไม่ได้ (อาจติด CORS หรือเครือข่าย): ${err?.message || err}`);
   } finally {
