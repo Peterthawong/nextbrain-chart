@@ -21,7 +21,8 @@ const DAY = 86_400_000;
 
 /** 'ny17' for gold, indices and forex; 'utc0' for crypto. */
 export function dayStartFor(symbol) {
-  return /^(binance:|hyperliquid:(?!xyz:))/i.test(String(symbol)) ? 'utc0' : 'ny17';
+  const s = String(symbol);
+  return /^(binance:|hyperliquid:(?!xyz:))/i.test(s) || /^mt5:(BTC|ETH|SOL|XRP|BNB|DOGE|LTC)/i.test(s) ? 'utc0' : 'ny17';
 }
 
 const NY = new Intl.DateTimeFormat('en-US', {
@@ -36,7 +37,7 @@ const dateMs = (date) => Date.parse(`${date}T00:00:00Z`);
 const addDays = (date, n) => new Date(dateMs(date) + n * DAY).toISOString().slice(0, 10);
 const utcDate = (ms) => new Date(ms).toISOString().slice(0, 10);
 
-/** The instant of a New York wall-clock time. */
+/** The instant of a New York wall-clock time. A time the spring clock change skips (02:00 on its Sunday) lands an hour later. */
 function nyInstant(date, minutes) {
   let t = dateMs(date) + minutes * 60_000 + 5 * 3_600_000; // EST first, then correct
   for (let i = 0; i < 2; i += 1) {
@@ -87,7 +88,9 @@ export function keyLevels({ hours: allHours, quarters: allQuarters, until, daySt
   const counts = (c) => dayStart === 'utc0' || !isWeekend(tradingDate(c.time, dayStart));
   const hours = allHours.filter(counts);
   const quarters = allQuarters.filter(counts);
-  const today = tradingDate(until - 1, dayStart);
+  const now = tradingDate(until - 1, dayStart);
+  // At the weekend gold looks ahead to Monday: yesterday is Friday, last week the one that just closed.
+  const today = dayStart !== 'utc0' && isWeekend(now) ? addDays(mondayOf(now), 7) : now;
   const [yesterday, dayCandles] = before(hours, (t) => tradingDate(t, dayStart), today);
   const [lastWeek, weekCandles] = before(hours, (t) => mondayOf(tradingDate(t, dayStart)), mondayOf(today));
 

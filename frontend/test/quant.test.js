@@ -49,7 +49,7 @@ beforeEach(() => {
     market, replay: { state: { active: false } }, getVisibleRange: () => ({ to: NOW }),
     drawings: {
       add: (type, init) => { const d = { id: `d${drawings.length}`, type, ...init }; drawings.push(d); return d; },
-      all: () => drawings, update: () => {}, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
+      all: () => drawings, update: () => {}, removeMany: (ids) => { drawings = drawings.filter((d) => !ids.includes(d.id)); }, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
     },
   };
   initAiTools({ active: { chart } });
@@ -164,6 +164,28 @@ describe('tools', () => {
     timeframe = '60';
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
     expect(drawings.at(-1).type).toBe('box');
+  });
+
+  it('never work out gold with the day of crypto when the chart switches meanwhile', async () => {
+    world();
+    let now = market;
+    const fetchCandles = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (...args) => { now = { ...market, symbol: 'binance:BTCUSDT' }; return fetchCandles(...args); }));
+    const out = await createToolbox({ getMarket: () => now }).call('readKeyLevels').catch(() => ({ stopped: true }));
+    expect(out.day_start).not.toBe('00:00 UTC');
+  });
+
+  it('redraw a killzone that grew since it was drawn, in place of the old box', async () => {
+    world();
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    await use('drawZones', { ids: ['kz:london:prev'] });
+    const low = drawings[0].anchors[1].price;
+    drawings[0].anchors[1] = { ...drawings[0].anchors[1], price: low + 5 }; // as drawn while it was forming
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
+    expect(drawings).toHaveLength(1);
+    expect(drawings[0].anchors[1].price).toBe(low);
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toMatchObject({ drawn: [], already_on_chart: ['kz:london:prev'] });
   });
 
   it('do nothing once a replay started', async () => {

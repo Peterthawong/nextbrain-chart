@@ -29,7 +29,7 @@ const levels = (marks, { from, until, dayStart = 'ny17', skip } = {}) => keyLeve
 describe('which day a market counts from', () => {
   it.each([
     ['hyperliquid:xyz:GOLD', 'ny17'], ['hyperliquid:xyz:XYZ100', 'ny17'], ['mt5:XAUUSD', 'ny17'],
-    ['binance:BTCUSDT', 'utc0'], ['hyperliquid:ETH', 'utc0'],
+    ['binance:BTCUSDT', 'utc0'], ['hyperliquid:ETH', 'utc0'], ['mt5:BTCUSD', 'utc0'], ['mt5:ETHUSD', 'utc0'],
   ])('%s → %s', (symbol, start) => expect(dayStartFor(symbol)).toBe(start));
 });
 
@@ -104,9 +104,17 @@ describe('gold that also trades at the weekend (Hyperliquid)', () => {
   it('has no killzones at the weekend', () => {
     const previous = out.sessions.filter((s) => s.day === 'previous');
     expect(previous.find((s) => s.id === 'london')).toMatchObject({ from: ny(2026, 12, 11, 2, 0), state: 'done', high: 101 });
-    const saturday = levels([], { from: ny(2026, 12, 1, 0), until: ny(2026, 12, 12, 12, 0) });
-    expect(saturday.sessions.filter((s) => s.day === 'current')).toEqual([]);
-    expect(saturday.previous_day).toMatchObject({ date: '2026-12-11' });
+  });
+
+  it('looks ahead to Monday at the weekend: Friday, the week just closed, and Monday killzones to come', () => {
+    const saturday = levels([
+      { t: ny(2026, 12, 11, 10, 0), high: 150 }, { t: ny(2026, 12, 9, 12, 0), high: 300 }, { t: ny(2026, 12, 2, 12, 0), high: 700 },
+    ], { from: ny(2026, 11, 25, 0), until: ny(2026, 12, 12, 12, 0) });
+    expect(saturday.previous_day).toMatchObject({ date: '2026-12-11', high: 150 });
+    expect(saturday.previous_week).toMatchObject({ week_of: '2026-12-07', high: 300 });
+    const today = saturday.sessions.filter((s) => s.day === 'current');
+    expect(today.map((s) => s.state)).toEqual(['upcoming', 'upcoming', 'upcoming', 'upcoming', 'upcoming']);
+    expect(today.find((s) => s.id === 'london').from).toBe(ny(2026, 12, 14, 2, 0));
   });
 });
 
@@ -116,6 +124,21 @@ describe('summer time in New York', () => {
     const out = levels([], { from: ny(2026, 7, 3, 0, 0, 4), until });
     const london = out.sessions.find((s) => s.day === 'current' && s.id === 'london');
     expect(london.from).toBe(Date.UTC(2026, 6, 15, 6, 0));
+  });
+});
+
+describe('the days New York changes its clock', () => {
+  const london = (until, dayStart = 'ny17') => levels([], { from: until - 14 * 24 * HOUR, until, dayStart })
+    .sessions.find((s) => s.day === 'current' && s.id === 'london');
+
+  it('is on winter time the Friday before, and summer time the Monday after', () => {
+    expect(london(Date.UTC(2026, 2, 6, 14, 0)).from).toBe(Date.UTC(2026, 2, 6, 7, 0));
+    expect(london(Date.UTC(2026, 2, 9, 14, 0)).from).toBe(Date.UTC(2026, 2, 9, 6, 0));
+    expect(london(Date.UTC(2026, 10, 2, 14, 0)).from).toBe(Date.UTC(2026, 10, 2, 7, 0));
+  });
+
+  it('starts London at 03:00 on the Sunday 02:00 does not exist (crypto)', () => {
+    expect(london(Date.UTC(2026, 2, 8, 14, 0), 'utc0')).toMatchObject({ from: Date.UTC(2026, 2, 8, 7, 0), to: Date.UTC(2026, 2, 8, 9, 0) });
   });
 });
 

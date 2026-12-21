@@ -219,13 +219,14 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
     },
 
     async readKeyLevels() {
+      const dayStart = dayStartFor(getMarket().symbol); // before the wait: the chart may move on meanwhile
       const [hours, quarters] = await Promise.all([
         getCandles({ timeframe: '60', limit: 400 }).then((c) => closedCandles(c, '60')),
         getCandles({ timeframe: '15', limit: 600 }).then((c) => closedCandles(c, '15')),
       ]);
       if (!quarters.length || !hours.length) throw new Error('No candles');
       const until = quarters.at(-1).time + tfToMs('15');
-      const found = keyLevels({ hours, quarters, until, dayStart: dayStartFor(getMarket().symbol) });
+      const found = keyLevels({ hours, quarters, until, dayStart });
       for (const key of [...zones.keys()]) if (/^(key|kz):/.test(key)) zones.delete(key);
       const keep = (id, drawing, ...prices) => { known.addExact(...prices); zones.set(id, { tf: null, drawing }); };
       const level = (id, name, price, time) => {
@@ -263,7 +264,10 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
         if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
-        if (listAiDrawings().some((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time)) { already.push(id); continue; }
+        const earlier = listAiDrawings().filter((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
+        const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
+        if (earlier.some(same)) { already.push(id); continue; }
+        if (earlier.length) clearAiDrawings(earlier.map((d) => d.id)); // a killzone that grew since: replace it
         addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
         drawn.push(id);
       }
