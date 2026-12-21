@@ -23,7 +23,7 @@ function candles(from, until, step, marks = [], skip = () => false) {
   return out;
 }
 const levels = (marks, { from, until, dayStart = 'ny17', skip } = {}) => keyLevels({
-  hours: candles(from, until, HOUR, marks, skip), quarters: candles(until - 3 * 24 * HOUR, until, 15 * MIN, marks, skip), until, dayStart,
+  hours: candles(from, until, HOUR, marks, skip), quarters: candles(until - 7 * 24 * HOUR, until, 15 * MIN, marks, skip), until, dayStart,
 });
 
 describe('which day a market counts from', () => {
@@ -82,6 +82,31 @@ describe('key levels of gold, the day starting 17:00 New York', () => {
     const closed = (t) => t >= ny(2026, 12, 11, 17, 0) && t < ny(2026, 12, 13, 17, 0);
     const out2 = levels([{ t: ny(2026, 12, 11, 10, 0), high: 150 }], { from, until: monday, skip: closed });
     expect(out2.previous_day).toMatchObject({ date: '2026-12-11', high: 150 });
+  });
+});
+
+describe('gold that also trades at the weekend (Hyperliquid)', () => {
+  const monday = ny(2026, 12, 14, 8, 0);
+  const out = levels([
+    { t: ny(2026, 12, 11, 10, 0), high: 150 }, { t: ny(2026, 12, 11, 11, 0), low: 60 }, // Friday
+    { t: ny(2026, 12, 12, 10, 0), high: 500 }, { t: ny(2026, 12, 13, 10, 0), low: 5 }, // Saturday and Sunday
+    { t: ny(2026, 12, 9, 12, 0), high: 300 },
+  ], { from: ny(2026, 12, 1, 0), until: monday });
+
+  it('takes Friday as the day before Monday', () => {
+    expect(out.previous_day).toMatchObject({ date: '2026-12-11', high: 150, low: 60 });
+  });
+
+  it('leaves the weekend out of last week', () => {
+    expect(out.previous_week).toMatchObject({ high: 300, low: 60 });
+  });
+
+  it('has no killzones at the weekend', () => {
+    const previous = out.sessions.filter((s) => s.day === 'previous');
+    expect(previous.find((s) => s.id === 'london')).toMatchObject({ from: ny(2026, 12, 11, 2, 0), state: 'done', high: 101 });
+    const saturday = levels([], { from: ny(2026, 12, 1, 0), until: ny(2026, 12, 12, 12, 0) });
+    expect(saturday.sessions.filter((s) => s.day === 'current')).toEqual([]);
+    expect(saturday.previous_day).toMatchObject({ date: '2026-12-11' });
   });
 });
 

@@ -5,6 +5,8 @@
  *
  * Killzones are New York wall-clock windows, so they move with US summer time.
  * A trading day starts at 17:00 New York for gold, indices and forex, and at 00:00 UTC for crypto.
+ * Gold and indices count Monday to Friday only, as ICT does, even where they also trade at the weekend
+ * (Hyperliquid): the day before Monday is Friday, and weekend prices make no level or killzone.
  */
 
 export const KILLZONES = [
@@ -49,6 +51,7 @@ function tradingDate(ms, dayStart) {
   const c = nyClock(ms);
   return c.minutes >= DAY_START_NY ? addDays(c.date, 1) : c.date;
 }
+const isWeekend = (date) => [0, 6].includes(new Date(dateMs(date)).getUTCDay());
 const mondayOf = (date) => addDays(date, -((new Date(dateMs(date)).getUTCDay() + 6) % 7));
 
 function extremes(list) {
@@ -76,11 +79,14 @@ function before(candles, keyOf, current) {
 /**
  * @param {object} o
  * @param {Array<{time:number,open:number,high:number,low:number}>} o.hours closed 1h candles, two weeks or more
- * @param {Array<{time:number,open:number,high:number,low:number}>} o.quarters closed 15m candles, two days or more
+ * @param {Array<{time:number,open:number,high:number,low:number}>} o.quarters closed 15m candles, since Thursday 20:00 New York on a Monday
  * @param {number} o.until the instant the candles reach: the close of the newest one
  * @param {'ny17'|'utc0'} [o.dayStart]
  */
-export function keyLevels({ hours, quarters, until, dayStart = 'ny17' }) {
+export function keyLevels({ hours: allHours, quarters: allQuarters, until, dayStart = 'ny17' }) {
+  const counts = (c) => dayStart === 'utc0' || !isWeekend(tradingDate(c.time, dayStart));
+  const hours = allHours.filter(counts);
+  const quarters = allQuarters.filter(counts);
   const today = tradingDate(until - 1, dayStart);
   const [yesterday, dayCandles] = before(hours, (t) => tradingDate(t, dayStart), today);
   const [lastWeek, weekCandles] = before(hours, (t) => mondayOf(tradingDate(t, dayStart)), mondayOf(today));
@@ -90,7 +96,7 @@ export function keyLevels({ hours, quarters, until, dayStart = 'ny17' }) {
 
   const sessions = [];
   for (const [day, date] of [['previous', yesterday], ['current', today]]) {
-    if (!date) continue;
+    if (!date || (dayStart !== 'utc0' && isWeekend(date))) continue;
     for (const kz of KILLZONES) {
       const nyDate = kz.from >= DAY_START_NY ? addDays(date, -1) : date;
       const from = nyInstant(nyDate, kz.from);

@@ -221,7 +221,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
     async readKeyLevels() {
       const [hours, quarters] = await Promise.all([
         getCandles({ timeframe: '60', limit: 400 }).then((c) => closedCandles(c, '60')),
-        getCandles({ timeframe: '15', limit: 300 }).then((c) => closedCandles(c, '15')),
+        getCandles({ timeframe: '15', limit: 600 }).then((c) => closedCandles(c, '15')),
       ]);
       if (!quarters.length || !hours.length) throw new Error('No candles');
       const until = quarters.at(-1).time + tfToMs('15');
