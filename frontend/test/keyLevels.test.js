@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest';
+import { dayStartFor, keyLevels } from '../src/keyLevels.js';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+/** New York wall clock to UTC ms: winter (EST) is UTC-5, summer (EDT) UTC-4. */
+const ny = (y, m, d, h, mi = 0, offset = 5) => Date.UTC(y, m - 1, d, h + offset, mi);
+
+/**
+ * Flat candles (high 101, low 99, open 100) of `step` ms from `from` up to `until`, except where a mark falls:
+ * a mark { t, high } or { t, low } sets the extreme of the candle that holds t; { t, open } the open of the candle starting at t.
+ */
+function candles(from, until, step, marks = [], skip = () => false) {
+  const out = [];
+  for (let t = from; t + step <= until; t += step) {
+    if (skip(t)) continue;
+    const inside = marks.filter((m) => m.t >= t && m.t < t + step);
+    const open = marks.find((m) => m.open != null && m.t === t)?.open ?? 100;
+    const high = Math.max(101, open, ...inside.filter((m) => m.high != null).map((m) => m.high));
+    const low = Math.min(99, open, ...inside.filter((m) => m.low != null).map((m) => m.low));
+    out.push({ time: t, open, high, low, close: 100, volume: 1 });
+  }
+  return out;
+}
+const levels = (marks, { from, until, dayStart = 'ny17', skip } = {}) => keyLevels({
+  hours: candles(from, until, HOUR, marks, skip), quarters: candles(until - 3 * 24 * HOUR, until, 15 * MIN, marks, skip), until, dayStart,
+});
+
+describe('which day a market counts from', () => {
+  it.each([
+    ['hyperliquid:xyz:GOLD', 'ny17'], ['hyperliquid:xyz:XYZ100', 'ny17'], ['mt5:XAUUSD', 'ny17'],
+    ['binance:BTCUSDT', 'utc0'], ['hyperliquid:ETH', 'utc0'],
+  ])('%s → %s', (symbol, start) => expect(dayStartFor(symbol)).toBe(start));
+});
+
+describe('key levels of gold, the day starting 17:00 New York', () => {
+  // Wednesday 16 Dec 2026, 08:30 New York: the trading day began Tuesday 17:00.
+  const until = ny(2026, 12, 16, 8, 30);
+  const from = ny(2026, 12, 4, 0);
+  const marks = [
+    { t: ny(2026, 12, 15, 16, 45), high: 150 }, // last candle of Tuesday's trading day
+    { t: ny(2026, 12, 15, 17, 0), high: 200 }, // first candle of Wednesday's: not yesterday
+    { t: ny(2026, 12, 15, 3, 0), low: 50 },
+    { t: ny(2026, 12, 9, 12, 0), high: 300 }, { t: ny(2026, 12, 10, 9, 0), low: 20 }, // the week before
+    { t: ny(2026, 12, 16, 0, 0), open: 123 }, // New York midnight
+    { t: ny(2026, 12, 16, 3, 15), high: 180 }, { t: ny(2026, 12, 16, 4, 0), low: 90 }, // London
+    { t: ny(2026, 12, 16, 7, 30), high: 170 }, // NY AM, so far
+  ];
+  const out = levels(marks, { from, until });
+
+  it('takes yesterday from 17:00 to 17:00', () => {
+    expect(out.previous_day).toMatchObject({ date: '2026-12-15', high: 150, low: 50, high_time: ny(2026, 12, 15, 16, 0) });
+  });
+
+  it('takes the week before, Sunday 17:00 to Friday 17:00', () => {
+    expect(out.previous_week).toMatchObject({ high: 300, low: 20 });
+  });
+
+  it('takes the open of New York midnight', () => {
+    expect(out.midnight_open).toEqual({ time: ny(2026, 12, 16, 0, 0), price: 123 });
+  });
+
+  it('marks the killzones of today as done, forming or still to come', () => {
+    const today = Object.fromEntries(out.sessions.filter((s) => s.day === 'current').map((s) => [s.id, s]));
+    expect(today.asia).toMatchObject({ state: 'done', from: ny(2026, 12, 15, 20, 0), to: ny(2026, 12, 16, 0, 0) });
+    expect(today.london).toMatchObject({ state: 'done', high: 180, low: 90, from: ny(2026, 12, 16, 2, 0) });
+    expect(today.nyam).toMatchObject({ state: 'forming', high: 170 });
+    expect(today.nylunch).toMatchObject({ state: 'upcoming', from: ny(2026, 12, 16, 12, 0) });
+    expect(today.nylunch).not.toHaveProperty('high');
+    expect(out.sessions.filter((s) => s.day === 'previous').map((s) => s.id)).toEqual(['asia', 'london', 'nyam', 'nylunch', 'nypm']);
+  });
+
+  it('counts a killzone as done the moment it ends, and not begun the moment it starts', () => {
+    const at10 = levels([], { from, until: ny(2026, 12, 16, 10, 0) }).sessions.filter((s) => s.day === 'current');
+    expect(at10.find((s) => s.id === 'nyam').state).toBe('done');
+    const at12 = levels([], { from, until: ny(2026, 12, 16, 12, 0) }).sessions.filter((s) => s.day === 'current');
+    expect(at12.find((s) => s.id === 'nylunch').state).toBe('upcoming');
+  });
+
+  it('skips the weekend when the market was closed', () => {
+    const monday = ny(2026, 12, 14, 8, 0);
+    const closed = (t) => t >= ny(2026, 12, 11, 17, 0) && t < ny(2026, 12, 13, 17, 0);
+    const out2 = levels([{ t: ny(2026, 12, 11, 10, 0), high: 150 }], { from, until: monday, skip: closed });
+    expect(out2.previous_day).toMatchObject({ date: '2026-12-11', high: 150 });
+  });
+});
+
+describe('summer time in New York', () => {
+  it('moves the killzones with the clock', () => {
+    const until = ny(2026, 7, 15, 8, 30, 4);
+    const out = levels([], { from: ny(2026, 7, 3, 0, 0, 4), until });
+    const london = out.sessions.find((s) => s.day === 'current' && s.id === 'london');
+    expect(london.from).toBe(Date.UTC(2026, 6, 15, 6, 0));
+  });
+});
+
+describe('crypto, the day starting 00:00 UTC', () => {
+  it('takes yesterday from midnight to midnight UTC', () => {
+    const until = Date.UTC(2026, 11, 16, 10, 0);
+    const out = levels([
+      { t: Date.UTC(2026, 11, 15, 23, 45), high: 150 }, { t: Date.UTC(2026, 11, 16, 0, 0), high: 200 },
+    ], { from: Date.UTC(2026, 11, 4), until, dayStart: 'utc0' });
+    expect(out.previous_day).toMatchObject({ date: '2026-12-15', high: 150 });
+  });
+});

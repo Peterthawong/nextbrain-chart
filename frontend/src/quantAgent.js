@@ -149,6 +149,7 @@ function buildSystemPrompt({ symbol, timeframe, timeZone, now, price }) {
     '- ตอบคำถามที่ถามจริง เลือกเครื่องมือเท่าที่จำเป็น คำถามความรู้ทั่วไปตอบได้เลยโดยไม่ต้องใช้เครื่องมือ',
     '- เรื่องโครงสร้าง โซน แนวรับแนวต้าน ให้ใช้ผลจาก analyzeStructure เท่านั้น ห้ามหา BOS, CHoCH, FVG, OB หรือ Sweep เองจากแท่งเทียน',
     '- ถ้าถามหลาย timeframe ให้เรียก analyzeStructure แยกทีละ timeframe แล้วเทียบกัน ถ้าขัดกันให้บอกว่าขัดกัน',
+    '- PDH/PDL, PWH/PWL, Midnight Open, high/low ของ session และ Killzone ใช้ readKeyLevels Killzone นับตามเวลานิวยอร์ก แต่เวลาที่เครื่องมือคืนมาเป็นเวลาบนกราฟแล้ว',
     '- วาดเฉพาะเมื่อผู้ใช้ขอ หรือเมื่อคำตอบอ้างถึงโซนสำคัญ 1-3 โซน',
     '',
     'ตัวเลข',

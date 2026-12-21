@@ -16,6 +16,7 @@ Key เก็บใน browser เครื่องนั้นเครื่�
 | ส่วน | หน้าที่ |
 |---|---|
 | `smcEngine.js` | หา BOS, CHoCH, FVG, OB และ Sweep จากแท่งที่ปิดแล้ว |
+| `keyLevels.js` | หา PDH/PDL, PWH/PWL, Midnight Open และ Killzone จากแท่งที่ปิดแล้ว |
 | `quantTools.js` | เครื่องมือที่ AI เรียกได้ และตัวตรวจราคา |
 | `quantAgent.js` | คุยกับผู้ให้บริการ AI และคำสั่งหลัก |
 
@@ -35,3 +36,10 @@ Key เก็บใน browser เครื่องนั้นเครื่�
 ## แก้ SMC Engine
 
 แก้ `backend/smc_engine.py` ก่อน รัน `python backend/scripts/smc_fixture.py` แล้วแก้ `smcEngine.js` จน test ผ่าน ทั้งสองไฟล์ต้องให้ผลเดียวกันเสมอ
+
+## ระดับสำคัญและ Killzone
+
+- วันเทรดเริ่ม 17:00 นิวยอร์ก สำหรับทอง ดัชนี และ MT5 และเริ่ม 00:00 UTC สำหรับคริปโต (`dayStartFor`)
+- Killzone นับตามเวลานิวยอร์ก จึงเลื่อนตามเวลาฤดูร้อนของสหรัฐฯ: Asia 20:00–00:00, London 02:00–05:00, NY AM 07:00–10:00, NY Lunch 12:00–13:00, NY PM 13:30–16:00 แก้ได้ที่ `KILLZONES`
+- เครื่องมือคืนเวลาเป็นเวลาบนกราฟ (เช่น London 14:00–17:00 เวลาไทยในฤดูหนาว)
+- วาด Killzone ได้บนกราฟ 1h ลงไปเท่านั้น เส้น PDH/PDL/PWH/PWL ถึง 4h

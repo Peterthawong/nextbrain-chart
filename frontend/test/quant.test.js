@@ -140,6 +140,32 @@ describe('tools', () => {
     expect(onTool).toHaveBeenLastCalledWith({ id: 1, title: 'ตีเส้น', input: { price: 1, label: 'x' }, error: expect.stringMatching(/not a price/) });
   });
 
+  it('give key levels and killzones that the AI can draw and quote', async () => {
+    world();
+    const { call: use, known } = createToolbox({ getMarket: () => market });
+    const out = await use('readKeyLevels');
+    expect(out.day_start).toBe('17:00 New York');
+    expect(out.previous_day.high).toMatchObject({ id: 'key:pdh', price: expect.any(Number), time: expect.stringMatching(/^2026-12-/) });
+    expect(out.killzones.map((k) => k.name)).toEqual(expect.arrayContaining(['Asia', 'London', 'NY AM', 'NY Lunch', 'NY PM']));
+    const london = out.killzones.find((k) => k.name === 'London' && k.day === 'previous');
+    expect(london).toMatchObject({ id: 'kz:london:prev', state: 'done', high: expect.any(Number) });
+    expect(await use('drawZones', { ids: ['key:pdh', london.id] })).toEqual({ drawn: ['key:pdh', london.id] });
+    expect(drawings.map((d) => d.type)).toEqual(['hline', 'box']);
+    expect(drawings[0].anchors[0].price).toBe(out.previous_day.high.price);
+    expect([out.previous_day.high.price, london.high, london.low].every((p) => known.has(p))).toBe(true);
+  });
+
+  it('draw killzones only where a candle is shorter than the killzone', async () => {
+    world();
+    let timeframe = '240';
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['kz:london:prev', 'key:pdh'] })).toMatchObject({ drawn: ['key:pdh'], not_drawn: ['kz:london:prev'] });
+    timeframe = '60';
+    expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
+    expect(drawings.at(-1).type).toBe('box');
+  });
+
   it('do nothing once a replay started', async () => {
     world();
     chart.replay.state = { active: true, cursorTime: NOW - 40 * MIN15 };
