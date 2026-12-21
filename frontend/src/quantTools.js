@@ -9,6 +9,7 @@ import {
 } from './aiTools.js';
 import { closedCandles } from './localAlerts.js';
 import { tfToMs } from './marketData.js';
+import { bigPicture } from './bigPicture.js';
 import { dayStartFor, keyLevels } from './keyLevels.js';
 import { analyzeCandles, toDrawing } from './smcEngine.js';
 
@@ -18,6 +19,12 @@ const SHORT = TIMEFRAMES.slice(0, 5); // killzones: on a 4h chart one would be a
 const ENGINE_CANDLES = 300;
 const RECENT = { structure: 6, fvgs: 8, order_blocks: 8, liquidity_sweeps: 6 };
 const ID_PREFIX = { structure: 'st', fvgs: 'fvg', order_blocks: 'ob', liquidity_sweeps: 'sw' };
+// The tools speak the trader's language, so the answer does not have to translate (and leak "partial" or "forming").
+const DIRECTION = { bullish: 'ขาขึ้น', bearish: 'ขาลง' };
+const TREND = { up: 'ขาขึ้น', down: 'ขาลง', mixed: 'ยังไม่ชัด' };
+const ZONE_STATE = { unmitigated: 'ยังไม่ถูกทดสอบ', partial: 'ถูกทดสอบบางส่วน', mitigated: 'ถูกทดสอบแล้ว' };
+const KZ_STATE = { done: 'จบแล้ว', forming: 'ยังไม่จบ', upcoming: 'ยังไม่ถึง' };
+const KZ_DAY = { previous: 'วันเทรดก่อน', current: 'วันนี้', next: 'วันเทรดถัดไป' };
 const CONDITIONS = ['crosses_above', 'crosses_below', 'enters_zone', 'close_above', 'close_below'];
 
 const object = (properties, required = []) => ({ type: 'object', properties, required });
@@ -28,12 +35,12 @@ const timeframe = text('Timeframe. Omit for the one on the chart.', TIMEFRAMES);
 export const TOOL_DEFS = [
   {
     name: 'analyzeStructure',
-    description: 'Market structure of the chart from the SMC engine: bias, BOS/CHoCH, FVG, order blocks, liquidity sweeps, swings. Every item has an id. Use this for any question about structure, zones, support or resistance. Closed candles only.',
+    description: 'Market structure of the chart from the SMC engine: big_picture (major swing highs and lows: trend, HH/HL/LH/LL/EQH/EQL, holding = the swing that holds the trend, broke = a close beyond it before a new swing confirmed, and the untouched swings price would have to cross to change the view), latest_break (direction of the latest BOS/CHoCH), BOS/CHoCH, FVG, order blocks, liquidity sweeps, swings. Every item has an id. Use this for any question about structure, direction, zones, support or resistance. Closed candles only.',
     parameters: object({ timeframe }),
   },
   {
     name: 'readKeyLevels',
-    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today (or, at the weekend for gold, next Monday) and the previous trading day, each done, forming or upcoming, with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
+    description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today (or, at the weekend for gold, indices and forex, next Monday) and the previous trading day, each จบแล้ว (done), ยังไม่จบ (forming) or ยังไม่ถึง (upcoming), with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
     parameters: object({}),
   },
   {
@@ -203,21 +210,30 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
       const result = analyzeCandles(closed, { timeframe: tf });
       const price = candles.at(-1).close;
       known.addExact(price, result.last_close);
+      const big = bigPicture(closed);
+      const step = (s) => { known.addExact(s.price); return { price: s.price, time: when(s.time) }; };
       const out = {
-        timeframe: tf, bias: result.bias, price_now: price,
+        timeframe: tf, price_now: price, price_now_candle: closed.length < candles.length ? 'ยังไม่ปิด' : 'ปิดแล้ว',
+        big_picture: {
+          trend: TREND[big.trend], sequence: big.sequence,
+          ...(big.holding ? { holding: step(big.holding) } : {}),
+          ...(big.broke ? { broke: { was: TREND[big.broke.was], holding: step(big.broke.holding), closed_beyond_at: when(big.broke.closed_at) } } : {}),
+          highs_above: big.highs_above.map(step), lows_below: big.lows_below.map(step),
+        },
+        latest_break: DIRECTION[result.bias] ?? 'ยังไม่มี',
         last_closed: { time: when(closed.at(-1).time), close: result.last_close },
         counts: result.summary,
-        swings: result.swings.slice(-8).map((s) => { known.addExact(s.price); return { type: s.type, time: when(s.time), price: s.price }; }),
+        swings: result.swings.slice(-8).map((s) => { known.addExact(s.price); return { type: s.type === 'high' ? 'ยอด' : 'ก้น', time: when(s.time), price: s.price }; }),
       };
       for (const key of [...zones.keys()]) if (zones.get(key).tf === tf) zones.delete(key);
       for (const [kind, most] of Object.entries(RECENT)) {
         out[kind] = result[kind].slice(-most).map((item, i) => {
           const id = `${tf}:${ID_PREFIX[kind]}${i + 1}`;
           zones.set(id, { tf, drawing: toDrawing(kind, item, { timeframe: tf }) });
-          const fact = { id, direction: item.direction, time: when(item.time) };
+          const fact = { id, direction: DIRECTION[item.direction] ?? item.direction, time: when(item.time) };
           if (kind === 'structure') Object.assign(fact, { type: item.type, broken_price: item.price, close: item.close });
           else if (kind === 'liquidity_sweeps') Object.assign(fact, { side: item.side, swept_price: item.swing_price, wick: item.price, close: item.close });
-          else Object.assign(fact, { top: item.top, bottom: item.bottom, state: item.mitigation_status, ...(item.inverted ? { inverted: true } : {}) });
+          else Object.assign(fact, { top: item.top, bottom: item.bottom, state: ZONE_STATE[item.mitigation_status] ?? item.mitigation_status, ...(item.inverted ? { inverted: true } : {}) });
           known.addExact(item.price, item.close, item.swing_price, item.top, item.bottom);
           return fact;
         });
@@ -252,7 +268,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
           const id = `kz:${k.id}${k.day === 'previous' ? ':prev' : ''}`;
           const made = k.high != null;
           if (made) keep(id, { type: 'box', label: `${k.name} KZ`, anchors: [{ time: k.from, price: k.high }, { time: Math.min(k.to, until), price: k.low }], showOn: SHORT }, k.high, k.low);
-          return { ...(made ? { id } : {}), name: k.name, day: k.day, from: when(k.from), to: when(k.to), state: k.state, ...(made ? { high: k.high, low: k.low } : {}) };
+          return { ...(made ? { id } : {}), name: k.name, day: KZ_DAY[k.day] ?? k.day, from: when(k.from), to: when(k.to), state: KZ_STATE[k.state] ?? k.state, ...(made ? { high: k.high, low: k.low } : {}) };
         }),
       };
       note('ระดับสำคัญและ Killzone');
@@ -272,7 +288,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
         if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
-        const earlier = listAiDrawings().filter((d) => d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
+        const earlier = listAiDrawings().filter((d) => d.type === drawing.type && d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
         const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
         const killzone = !from && drawing.type === 'box';
         if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }

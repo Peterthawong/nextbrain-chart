@@ -10,7 +10,8 @@ const bar = (i) => {
   const mid = 3650 + 20 * Math.sin(i / 4) + 6 * Math.sin(i * 1.3);
   const next = 3650 + 20 * Math.sin((i + 1) / 4) + 6 * Math.sin((i + 1) * 1.3);
   const r = (x) => Math.round(x * 10) / 10;
-  return { o: r(mid), h: r(Math.max(mid, next) + 1.5), l: r(Math.min(mid, next) - 1.5), c: r(next) };
+  const jitter = (i % 3) * 0.3; // no two neighbours tie at a turn, as with real prices
+  return { o: r(mid), h: r(Math.max(mid, next) + 1.5 + jitter), l: r(Math.min(mid, next) - 1.5 - jitter), c: r(next) };
 };
 let chart;
 let drawings;
@@ -161,8 +162,8 @@ describe('tools', () => {
     expect(out.day_start).toBe('17:00 New York');
     expect(out.previous_day.high).toMatchObject({ id: 'key:pdh', price: expect.any(Number), time: expect.stringMatching(/^2026-12-/) });
     expect(out.killzones.map((k) => k.name)).toEqual(expect.arrayContaining(['Asia', 'London', 'NY AM', 'NQ Open', 'NY Lunch', 'NY PM']));
-    const london = out.killzones.find((k) => k.name === 'London' && k.day === 'previous');
-    expect(london).toMatchObject({ id: 'kz:london:prev', state: 'done', high: expect.any(Number) });
+    const london = out.killzones.find((k) => k.name === 'London' && k.day === 'วันเทรดก่อน');
+    expect(london).toMatchObject({ id: 'kz:london:prev', state: 'จบแล้ว', high: expect.any(Number) });
     expect(await use('drawZones', { ids: ['key:pdh', london.id] })).toEqual({ drawn: ['key:pdh', london.id] });
     expect(drawings.map((d) => d.type)).toEqual(['hline', 'box']);
     expect(drawings[0].anchors[0].price).toBe(out.previous_day.high.price);
@@ -178,6 +179,43 @@ describe('tools', () => {
     timeframe = '60';
     expect(await use('drawZones', { ids: ['kz:london:prev'] })).toEqual({ drawn: ['kz:london:prev'] });
     expect(drawings.at(-1).type).toBe('box');
+  });
+
+  it('give the big picture before the latest break, in words a trader reads', async () => {
+    world();
+    const { call: use, known } = createToolbox({ getMarket: () => market });
+    const out = await use('analyzeStructure');
+    expect(out).not.toHaveProperty('bias');
+    expect(['ขาขึ้น', 'ขาลง', 'ยังไม่มี']).toContain(out.latest_break);
+    expect(['ขาขึ้น', 'ขาลง', 'ยังไม่ชัด']).toContain(out.big_picture.trend);
+    expect(out.big_picture.sequence.every((l) => ['HH', 'HL', 'LH', 'LL', 'EQH', 'EQL'].includes(l))).toBe(true);
+    const steps = [...out.big_picture.highs_above, ...out.big_picture.lows_below];
+    expect(steps.length).toBeGreaterThan(0);
+    expect(steps.every((s) => known.has(s.price) && /^2026-12-/.test(s.time))).toBe(true);
+    expect([...out.structure, ...out.fvgs, ...out.order_blocks].every((z) => ['ขาขึ้น', 'ขาลง'].includes(z.direction))).toBe(true);
+    expect(out.swings.every((sw) => ['ยอด', 'ก้น'].includes(sw.type))).toBe(true);
+    expect(out.last_closed).toHaveProperty('close');
+    expect(out.price_now_candle).toBe('ยังไม่ปิด');
+    const states = [...out.fvgs, ...out.order_blocks].map((z) => z.state);
+    expect(states.every((st) => ['ยังไม่ถูกทดสอบ', 'ถูกทดสอบบางส่วน', 'ถูกทดสอบแล้ว'].includes(st))).toBe(true);
+  });
+
+  it('say the state of killzones and the day in Thai', async () => {
+    world();
+    const { killzones } = await createToolbox({ getMarket: () => market }).call('readKeyLevels');
+    expect(killzones.every((k) => ['จบแล้ว', 'ยังไม่จบ', 'ยังไม่ถึง'].includes(k.state))).toBe(true);
+    expect(killzones.every((k) => ['วันเทรดก่อน', 'วันนี้', 'วันเทรดถัดไป'].includes(k.day))).toBe(true);
+  });
+
+  it('leave another kind of drawing alone when a killzone is drawn again', async () => {
+    world();
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    await use('drawZones', { ids: ['kz:london:prev'] });
+    drawings[0].type = 'callout'; // same label and start as the box, but not a box
+    drawings[0].anchors[1] = { ...drawings[0].anchors[1], price: drawings[0].anchors[1].price + 5 };
+    await use('drawZones', { ids: ['kz:london:prev'] });
+    expect(drawings.map((d) => d.type).sort()).toEqual(['box', 'callout']);
   });
 
   it('never work out gold with the day of crypto when the chart switches meanwhile', async () => {
@@ -304,7 +342,11 @@ describe('a question', () => {
     const steps = [];
     const answer = await ask('ตอนนี้เป็นอย่างไร', { onTool: (s) => steps.push(s) });
     expect(sent[0].contents.at(-1).parts[0].text).toBe('ตอนนี้เป็นอย่างไร');
-    expect(sent[0].systemInstruction.parts[0].text).toContain('ไม่กำหนด Entry, SL, TP');
+    const prompt = sent[0].systemInstruction.parts[0].text;
+    expect(prompt).toContain('ไม่กำหนด Entry, SL, TP');
+    expect(prompt).toContain('big_picture');
+    expect(prompt).toMatch(/ประโยคแรก.*ข้อสรุป/);
+    expect(prompt).toContain('รวมไม่เกิน 6 บรรทัด');
     expect(lastResults(sent[1])[0]).toMatchObject({ timeframe: '15' });
     expect(answer).toEqual({ text: 'โครงสร้างเป็นขาขึ้น', suggestions: ['ก', 'ข', 'ค'], removed: [] });
     expect(steps).toMatchObject([
