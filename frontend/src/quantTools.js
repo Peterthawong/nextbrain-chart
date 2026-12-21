@@ -182,10 +182,11 @@ export function sameMarket(getMarket, symbol) {
 /**
  * The tools of one question, on the market the chart shows when they are made.
  * @param {() => {symbol:string, timeframe:string, timeZone:string}} opts.getMarket the chart as it is now
+ * @param {AbortSignal} [opts.signal] the user's Stop: drawing, which takes time, ends at once
  * @param {(call:{id:number, title:string, input:object, output?:object, error?:string})=>void} [opts.onTool]
  *   called twice per use: when it starts, and with its output or error when it ends
  */
-export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) {
+export function createToolbox({ getMarket, onTool, signal, known = new KnownPrices() }) {
   const { symbol } = getMarket();
   const zones = new Map(); // id -> drawing, from the latest analysis of each timeframe
   let calls = 0;
@@ -284,8 +285,13 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
       let cursor = null; // where the crosshair stopped: the next drawing starts from there
       const already = [];
       const otherTimeframe = [];
+      const mine = [];
+      let clearedByUser = false;
       for (const id of wanted) {
         sameMarket(getMarket, symbol); // drawing takes time now: the chart may have moved on since the last one
+        if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        const onChart = new Set(listAiDrawings().map((d) => d.id));
+        if (mine.some((d) => !onChart.has(d))) { clearedByUser = true; break; } // "clear AI zones" was pressed meanwhile
         const { tf: from, drawing } = zones.get(id);
         // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
         if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
@@ -296,11 +302,12 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
         if (earlier.length) clearAiDrawings(earlier.map((d) => d.id)); // a killzone that grew since: replace it
         const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn });
+        mine.push(added.id);
         drawn.push(id);
-        cursor = (await animateAiDrawing(added.id, { from: cursor, stop: () => getMarket().symbol !== symbol })) ?? cursor;
+        cursor = (await animateAiDrawing(added.id, { from: cursor, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol })) ?? cursor;
       }
-      note(drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
-      return { drawn, ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}) };
+      note(clearedByUser ? 'หยุดวาด เพราะผู้ใช้ล้างโซน' : drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว');
+      return { drawn, ...(clearedByUser ? { cleared_by_user: true } : {}), ...(already.length ? { already_on_chart: already } : {}), ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}) };
     },
 
     drawLevel({ price, label }) {
@@ -373,7 +380,7 @@ export function createToolbox({ getMarket, onTool, known = new KnownPrices() }) 
         onTool?.({ id, title, input, output });
         return output;
       } catch (err) {
-        if (err?.name === 'MarketChanged') throw err;
+        if (err?.name === 'MarketChanged' || err?.name === 'AbortError') throw err; // both end the question
         sameMarket(getMarket, symbol); // a failure after the switch: stop rather than let the AI try again
         const error = err?.message || String(err);
         onTool?.({ id, title, input, error });

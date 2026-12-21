@@ -11,7 +11,11 @@
 export const DRAW_MS = 600;
 const TWO_POINTS = new Set(['box', 'trendline', 'callout']);
 
-const nextFrame = () => new Promise((resolve) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16)));
+/** The next painted frame, or 50 ms: a background tab paints none, and the answer must not wait for it. */
+const nextFrame = () => new Promise((resolve) => {
+  setTimeout(resolve, 50);
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+});
 const clockNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const prefersLessMotion = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 

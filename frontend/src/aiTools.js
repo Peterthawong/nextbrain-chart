@@ -342,10 +342,12 @@ export function listAiDrawings({ cell } = {}) {
  * Vela drops the stand-ins when the chart's drawings change, so call it again after each change.
  */
 export function hideAiZones(cell) {
-  const { drawings } = chartOf(cell);
-  const zones = new Set(listAiDrawings({ cell }).filter((d) => d.type !== 'position').map((d) => d.id));
-  const docs = drawings.all().filter((d) => zones.has(d.id)).map((d) => ({ ...d, visible: false }));
-  if (docs.length) drawings.setExternalDrag(docs);
+  hideZonesOn(chartOf(cell));
+}
+function hideZonesOn(chart) {
+  const mine = groupIds(chart);
+  const docs = chart.drawings.all().filter((d) => mine.has(d.id) && d.type !== 'position').map((d) => ({ ...d, visible: false }));
+  if (docs.length) chart.drawings.setExternalDrag(docs);
 }
 export function showAiZones(cell) {
   chartOf(cell).drawings.setExternalDrag(null);
@@ -357,10 +359,10 @@ export function showAiZones(cell) {
  * for the next drawing to start from.
  */
 export async function animateAiDrawing(id, { from, stop, cell } = {}) {
-  if (typeof requestAnimationFrame !== 'function') return null;
-  const chart = chartOf(cell);
+  if (typeof requestAnimationFrame !== 'function' || globalThis.document?.hidden) return null; // nobody would see it
+  const chart = chartOf(cell); // this chart throughout, even if another one becomes active meanwhile
   const doc = chart.drawings.all().find((d) => d.id === id);
-  await animateDrawing({ chart, id, from, stop, replaying: () => isReplaying(cell), rehide: () => hideAiZones(cell) });
+  await animateDrawing({ chart, id, from, stop, replaying: () => Boolean(chart.replay?.state.active), rehide: () => hideZonesOn(chart) });
   const last = doc?.anchors?.at(TWO_POINT_TYPES.has(doc.type) ? 1 : 0);
   return last && Number.isFinite(last.time) ? { time: last.time, price: last.price > 0 ? last.price : null } : null;
 }

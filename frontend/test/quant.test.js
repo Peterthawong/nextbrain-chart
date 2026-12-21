@@ -313,6 +313,61 @@ describe('tools', () => {
     expect(drawings).toHaveLength(1);
   });
 
+  /** A chart whose drawings show as they are drawn, with frames that come at once. */
+  function animating(onCrosshair = () => {}) {
+    chart.drawings.setExternalDrag = () => {};
+    chart.renderer = { setExternalCrosshair: onCrosshair };
+    let t = 0;
+    vi.stubGlobal('performance', { now: () => (t += 100) });
+    vi.stubGlobal('requestAnimationFrame', (cb) => setTimeout(cb, 0));
+  }
+
+  it('stop drawing when the user presses Stop', async () => {
+    world();
+    const stop = new AbortController();
+    animating(() => stop.abort());
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }), signal: stop.signal });
+    await use('readKeyLevels');
+    await expect(use('drawZones', { ids: ['key:pdh', 'key:pdl', 'kz:london:prev'] })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(drawings).toHaveLength(1);
+  });
+
+  it('draw no more once the user cleared the AI zones meanwhile', async () => {
+    world();
+    animating(() => { drawings.length = 0; });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toMatchObject({ drawn: ['key:pdh'], cleared_by_user: true });
+    expect(drawings).toHaveLength(0);
+  });
+
+  it('draw at once, without waiting for frames, while the tab is in the background', async () => {
+    world();
+    let frames = 0;
+    animating(() => { frames += 1; });
+    vi.stubGlobal('document', { hidden: true });
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    expect(await use('drawZones', { ids: ['key:pdh', 'key:pdl'] })).toEqual({ drawn: ['key:pdh', 'key:pdl'] });
+    expect(frames).toBe(0);
+  });
+
+  it('keep the zones of a replay hidden on the chart it drew on, even after another chart became active', async () => {
+    world();
+    const original = chart;
+    let lastShown;
+    animating(() => {
+      initAiTools({ active: { chart: { ...original, drawings: { ...original.drawings, setExternalDrag: () => {} } } } });
+      original.replay.state = { active: true, cursorTime: NOW };
+    });
+    original.drawings.setExternalDrag = (docs) => { lastShown = docs; };
+    const { call: use } = createToolbox({ getMarket: () => ({ ...market, timeframe: '60' }) });
+    await use('readKeyLevels');
+    await use('drawZones', { ids: ['kz:london:prev'] }).catch(() => {});
+    expect(lastShown?.length).toBeGreaterThan(0);
+    expect(lastShown.every((d) => d.visible === false)).toBe(true);
+  });
+
   it('do nothing once a replay started', async () => {
     world();
     chart.replay.state = { active: true, cursorTime: NOW - 40 * MIN15 };

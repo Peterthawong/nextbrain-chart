@@ -70,6 +70,19 @@ describe('drawing as if by hand', () => {
     expect(hidden).toBe(1);
   });
 
+  it('moves on when the browser stops painting frames', async () => {
+    const box = { id: 'd1', type: 'box', anchors: [{ time: T0, price: 1 }, { time: T0 + HOUR, price: 2 }] };
+    const chart = fakeChart(box);
+    const real = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = () => 0; // a hidden tab: never called back
+    try {
+      let t = 0;
+      expect(await animateDrawing({ chart, id: 'd1', ms: 200, now: () => (t += 50) })).toBe(true);
+    } finally {
+      globalThis.requestAnimationFrame = real;
+    }
+  });
+
   it('does nothing on a chart without the seams, or for someone who asked for less motion', async () => {
     const plain = { drawings: { all: () => [{ id: 'd1', type: 'box', anchors: [] }] } };
     expect(await animateDrawing({ chart: plain, id: 'd1', ...clock() })).toBe(true);

@@ -436,7 +436,7 @@ export async function askQuant({ question, history = [], getMarket, config, onTo
   const apiKey = (config?.keys?.[provider] ?? '').trim();
   if (!apiKey) throw new Error(`กรุณากรอก API Key ของ ${def.label} ในเมนูตั้งค่า (⚙) ก่อนใช้งาน`);
   const market = getMarket();
-  const toolbox = createToolbox({ getMarket, onTool });
+  const toolbox = createToolbox({ getMarket, onTool, signal });
   // Read first, ask second: without one real price there is nothing to hold the answer against.
   const price = (await getCandles({ limit: 1 })).at(-1)?.close;
   sameMarket(getMarket, market.symbol);
