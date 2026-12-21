@@ -147,6 +147,13 @@ describe('the days New York changes its clock', () => {
     expect(nyam(Date.UTC(2026, 6, 15, 6, 0)).from).toBe(Date.UTC(2026, 6, 15, 12, 30));
   });
 
+  it('runs NQ Open from the cash open of the Nasdaq: 21:30 in Bangkok in winter, 20:30 in summer', () => {
+    const nq = (until) => levels([], { from: until - 14 * 24 * HOUR, until }).sessions.find((s) => s.day === 'current' && s.id === 'nqopen');
+    expect(nq(ny(2026, 12, 16, 10, 0))).toMatchObject({ state: 'forming', from: Date.UTC(2026, 11, 16, 14, 30), high: 101 });
+    expect(nq(ny(2026, 12, 16, 11, 30))).toMatchObject({ state: 'done', to: Date.UTC(2026, 11, 16, 16, 30) });
+    expect(nq(ny(2026, 7, 15, 10, 0, 4)).from).toBe(Date.UTC(2026, 6, 15, 13, 30));
+  });
+
   it('is on winter time the Friday before, and summer time the Monday after', () => {
     expect(london(Date.UTC(2026, 2, 6, 14, 0)).from).toBe(Date.UTC(2026, 2, 6, 7, 0));
     expect(london(Date.UTC(2026, 2, 9, 14, 0)).from).toBe(Date.UTC(2026, 2, 9, 6, 0));
