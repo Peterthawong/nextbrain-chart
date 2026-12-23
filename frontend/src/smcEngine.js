@@ -123,14 +123,16 @@ export function findOrderBlocks(candles, events, fvgs, factor = DISPLACEMENT) {
   return blocks.sort((x, y) => x.candle_index - y.candle_index || (x.direction < y.direction ? -1 : 1));
 }
 
+/** A wick through a swing that closes back inside. The first close through the level breaks it: no sweep after that. */
 export function findSweeps(candles, swings) {
   const sweeps = [];
   for (const s of swings) {
     const high = s.type === 'high';
     const i = candles.findIndex((c, at) => at > s.confirmed_index
-      && (high ? c.high > s.price && c.close < s.price : c.low < s.price && c.close > s.price));
+      && (high ? c.high > s.price && c.close !== s.price : c.low < s.price && c.close !== s.price));
     if (i < 0) continue;
     const c = candles[i];
+    if (high ? c.close > s.price : c.close < s.price) continue; // broken, not swept
     const price = high ? c.high : c.low;
     sweeps.push({
       side: high ? 'BSL' : 'SSL', direction: high ? 'bearish' : 'bullish', index: i, time: c.time, price, close: c.close,

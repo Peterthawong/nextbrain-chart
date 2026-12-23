@@ -35,5 +35,29 @@ def test_swing_high_needs_two_lower_candles_on_each_side():
     assert [(s["type"], s["price"]) for s in swings] == [("high", 5)]
 
 
+def sweeps_after_swing_high(*later):
+    """Swing high at 110, confirmed by two lower candles, followed by `later` as (open, high, low, close)."""
+    rows = [(100, 102, 99, 101), (101, 105, 100, 104), (104, 110, 103, 106), (106, 107, 102, 103), (103, 104, 101, 102), *later]
+    up = [bar(i, *row) for i, row in enumerate(rows)]
+    down = [bar(i, 200 - o, 200 - l, 200 - h, 200 - c) for i, (o, h, l, c) in enumerate(rows)]
+    found = []
+    for candles, level in ((up, 110), (down, 90)):
+        sweeps = smc_engine.find_liquidity_sweeps(candles, smc_engine.find_swings(candles))
+        found.append([(s["side"], s["index"]) for s in sweeps if s["swing_price"] == level])
+    return found
+
+
+def test_wick_through_a_swing_that_closes_back_inside_is_a_sweep():
+    assert sweeps_after_swing_high((102, 112, 101, 108)) == [[("BSL", 5)], [("SSL", 5)]]
+
+
+def test_level_already_broken_by_a_close_is_not_swept_later():
+    assert sweeps_after_swing_high((102, 116, 101, 115), (115, 118, 105, 106)) == [[], []]
+
+
+def test_sweep_before_the_close_through_still_counts():
+    assert sweeps_after_swing_high((102, 112, 101, 108), (108, 116, 107, 115)) == [[("BSL", 5)], [("SSL", 5)]]
+
+
 def test_empty_request_is_rejected(client):
     assert client.post("/api/smc/analyze", json={"candles": []}).status_code == 400

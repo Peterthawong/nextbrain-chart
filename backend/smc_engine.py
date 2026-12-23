@@ -15,6 +15,7 @@ Definitions
 - Order Block    : last opposite-colored candle before a displacement candle.
                    `time` is the OB candle open time (the Vela native orderblock anchor).
 - Liquidity Sweep: wick breaks a prior confirmed swing high/low but the candle closes back inside.
+                   A level that a candle already closed through is broken and is never swept afterwards.
                    `time` is the sweeping candle open time; `price` is the sweeping wick (high for BSL, low for SSL).
 """
 from __future__ import annotations
@@ -372,6 +373,9 @@ def find_liquidity_sweeps(
         start = s["confirmed_index"] + 1
         for i in range(start, n):
             c = candles[i]
+            # A close through the level is a structure break: its liquidity is gone, so it cannot be swept later.
+            if c["close"] > s["price"] if s["type"] == "high" else c["close"] < s["price"]:
+                break
             if s["type"] == "high":
                 if c["high"] > s["price"] and c["close"] < s["price"]:
                     sweeps.append({
