@@ -65,6 +65,7 @@ const css = `
 .nbq-menu-item:disabled{opacity:.4;cursor:default}
 .nbq-menu-item.primary{color:#93c5fd}
 .nbq-quick-chip{padding:4px 10px;border:1px solid #1a2232;border-radius:999px;background:transparent;color:#64748b;font:10px/1.2 system-ui,sans-serif;cursor:pointer;transition:border-color .18s ease,color .18s ease,background .18s ease}
+.nbq-shortcuts{display:flex;flex-wrap:wrap;gap:6px}
 .nbq-quick-chip:hover{border-color:#2b4a78;color:#cbd5e1;background:#101624}
 .nbq-composer-dock{flex:none;padding:8px 12px 8px;border-top:1px solid #1e2536;background:#0d111a}
 .nbq-composer-dock:empty{display:none}
@@ -464,11 +465,18 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
 
   quickChip = el('button', { className: 'nbq-quick-chip', type: 'button', textContent: 'ลอง วิเคราะห์ SMC' });
   quickChip.onclick = () => runStepOne();
+  const mapChip = el('button', { className: 'nbq-quick-chip', type: 'button', textContent: 'วาดแผนที่', title: 'วาดโซนที่ยังใช้ไม่หมด Breaker, iFVG, สภาพคล่องที่รออยู่ และ Sweep ล่าสุด แทนแผนที่เดิม' });
+  mapChip.onclick = () => {
+    if (running) return;
+    if (!hasKey()) { addMessage('error', 'ใส่ API Key ที่ปุ่ม ⚙ ก่อน แล้วกดวาดแผนที่อีกครั้งครับ'); return; }
+    void sendTypedMessage('วาดแผนที่').catch(() => {});
+  };
+  const shortcuts = el('div', { className: 'nbq-shortcuts' }, ...(proMode ? [mapChip] : []), quickChip);
 
   // ---- Chat
   const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' });
   const chatView = createQuantChat({
-    host: sidebar, tools: [plusWrap, modePill], watching: watchText, shortcut: quickChip,
+    host: sidebar, tools: [plusWrap, modePill], watching: watchText, shortcut: shortcuts,
     onSend: sendTypedMessage, onStop: () => abortCtrl?.abort(),
   });
   const addMessage = chatView.say;

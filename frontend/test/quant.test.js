@@ -45,12 +45,13 @@ beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
   drawings = [];
+  let made = -1;
   let groups = [];
   chart = {
     market, replay: { state: { active: false } }, getVisibleRange: () => ({ to: NOW }),
     drawings: {
-      add: (type, init) => { const d = { id: `d${drawings.length}`, type, ...init }; drawings.push(d); return d; },
-      all: () => drawings, update: () => {}, removeMany: (ids) => { drawings = drawings.filter((d) => !ids.includes(d.id)); }, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
+      add: (type, init) => { const d = { id: `d${made += 1}`, type, ...init }; drawings.push(d); return d; },
+      all: () => drawings, update: (id, patch) => { Object.assign(drawings.find((d) => d.id === id) ?? {}, patch); }, removeMany: (ids) => { drawings = drawings.filter((d) => !ids.includes(d.id)); }, bringToFront: () => {}, groups: () => groups, setGroups: (g) => { groups = g; },
     },
   };
   const main = { id: 'main', chart }; // as main.js declares it
@@ -171,6 +172,41 @@ describe('tools', () => {
     expect(clockTime(drawings[0].anchors[0].time, 'Asia/Bangkok')).toBe(out.previous_day.high.time); // starts where it formed
     expect(drawings[1].style).toMatchObject({ fillColor: expect.stringMatching(/^rgba\(255, 152, 0/) }); // killzone tone
     expect([out.previous_day.high.price, london.high, london.low].every((p) => known.has(p))).toBe(true);
+  });
+
+  it('draw the whole map at once, and replace it the next time without touching anything else', async () => {
+    world();
+    const { call: use, known } = createToolbox({ getMarket: () => market });
+    await use('readKeyLevels');
+    await use('drawZones', { ids: ['key:pdh', 'kz:london:prev'] });
+    drawings.push({ id: 'mine', type: 'orderblock', anchors: [{ time: NOW }] }); // the user's own
+    drawings.push({ id: 'old', type: 'liquidity', text: { value: 'BSL' }, anchors: [{ time: 1, price: 1 }] }); // a map of yesterday
+    drawings.push({ id: 'h1', type: 'liquidity', text: { value: 'BSL' }, showOn: ['60'], anchors: [{ time: 1, price: 1 }] }); // a map of 1h
+    chart.drawings.setGroups(chart.drawings.groups().map((g) => ({ ...g, ids: [...g.ids, 'old', 'h1'] })));
+    const out = await use('drawMap');
+    expect(out).not.toHaveProperty('error');
+    expect(out.on_the_map.length).toBeGreaterThan(2);
+    expect(out.drawn).toEqual(out.on_the_map.map((i) => i.id));
+    expect(out.big_picture.trend).toMatch(/ขา|ยังไม่ชัด/);
+    for (const i of out.on_the_map) for (const p of [i.top, i.bottom, i.price, i.swept_price, i.wick]) if (p != null) expect(known.has(p)).toBe(true);
+    const kept = ['mine', 'h1'];
+    expect(drawings.map((d) => d.id)).toEqual(expect.arrayContaining(kept));
+    expect(drawings.some((d) => d.id === 'old')).toBe(false);
+    const count = drawings.length;
+    expect(count).toBe(out.drawn.length + 2 + kept.length);
+    expect((await use('drawMap')).drawn).toEqual(out.drawn);
+    expect(drawings).toHaveLength(count);
+    expect(drawings.filter((d) => d.type === 'hray' || d.type === 'box')).toHaveLength(2);
+  });
+
+  it('keep the old map when the new one cannot be drawn', async () => {
+    world();
+    const { call: use } = createToolbox({ getMarket: () => market });
+    await use('drawMap');
+    const before = drawings.map((d) => d.id);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    expect(await use('drawMap')).toHaveProperty('error');
+    expect(drawings.map((d) => d.id)).toEqual(before);
   });
 
   it('draw killzones only where a candle is shorter than the killzone', async () => {
@@ -648,6 +684,7 @@ describe('a question', () => {
     const sent = world(call('readCandles'), [{ text: 'แนวรับ 3,333.3' }], [{ text: 'ไม่พบแนวรับที่ชัดเจน' }]);
     expect(await ask('แนวรับ')).toMatchObject({ text: 'ไม่พบแนวรับที่ชัดเจน', removed: [] });
     expect(sent[2].contents.at(-1).parts[0].text).toContain('3,333.3');
+    expect(sent[2].contents.at(-1).parts[0].text).toContain('ไม่ขอโทษ'); // the user never saw the first answer
   });
 
   it('never shows a price that is still unknown the second time', async () => {

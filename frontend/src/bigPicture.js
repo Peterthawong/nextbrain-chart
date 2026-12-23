@@ -16,6 +16,9 @@ const median = (xs) => {
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
 };
 
+/** The size of an ordinary candle here: the yardstick for what is close. */
+export const typicalRange = (candles) => median(candles.map((c) => c.high - c.low));
+
 /**
  * Untouched swings of one side, newest first, each further from price than those before it: a staircase.
  * A swing that a later candle reached (swept), even one not yet a swing itself, is no longer a level.
@@ -40,7 +43,7 @@ function staircase(swings, beyond, reachedAfter) {
 export function bigPicture(candles, lookback = MAJOR) {
   const swings = findSwings(candles, lookback);
   const close = candles.at(-1)?.close;
-  const tolerance = EQUAL * median(candles.map((c) => c.high - c.low));
+  const tolerance = EQUAL * typicalRange(candles);
   const names = { high: ['HH', 'EQH', 'LH'], low: ['HL', 'EQL', 'LL'] };
   const last = { high: null, low: null };
   const labelled = [];

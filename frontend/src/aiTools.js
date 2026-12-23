@@ -114,7 +114,7 @@ export function inferZoneTone(label = '') {
   if (/\beql\b|equal.?low|โลว์เท่ากัน/.test(s)) return ZONE_TONES.eql;
   if (/\bssl\b|sell.?side|sweep.*(low|ล่าง|โลว์)|liq.*(low|ล่าง|โลว์)|สวีป.*(low|ล่าง|โลว์)/.test(s)) return ZONE_TONES.ssl;
   if (/\bbsl\b|buy.?side|sweep.*(high|บน|ไฮ)|liq.*(high|บน|ไฮ)|สวีป.*(high|บน|ไฮ)/.test(s)) return ZONE_TONES.bsl;
-  if (/\bfvg\b|fair.?value|imbalance|ช่องว่างราคา|อิมบาลานซ์/.test(s)) {
+  if (/\bi?fvg\b|fair.?value|imbalance|ช่องว่างราคา|อิมบาลานซ์/.test(s)) {
     return bull ? ZONE_TONES.fvgBull : bear ? ZONE_TONES.fvgBear : ZONE_TONES.fvg;
   }
   if (/\bob\b|order.?block|ออเดอร์บล็อก|โซนคำสั่ง/.test(s)) {

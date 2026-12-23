@@ -10,6 +10,7 @@ import {
 import { closedCandles } from './localAlerts.js';
 import { tfToMs } from './marketData.js';
 import { bigPicture } from './bigPicture.js';
+import { MAP_CANDLES, SWEEP_AGE, chartMap, isOldMap } from './chartMap.js';
 import { dayStartFor, keyLevels } from './keyLevels.js';
 import { analyzeCandles, toDrawing } from './smcEngine.js';
 
@@ -41,6 +42,11 @@ export const TOOL_DEFS = [
   {
     name: 'readKeyLevels',
     description: 'Key levels and ICT killzones from closed candles: previous day and previous week high and low, the New York midnight open, and the killzones Asia, London, NY AM, NQ Open, NY Lunch and NY PM of today (or, at the weekend for gold, indices and forex, next Monday) and the previous trading day, each จบแล้ว (done), ยังไม่จบ (forming) or ยังไม่ถึง (upcoming), with the high and low it made. Use this for PDH/PDL, PWH/PWL, session highs and lows and killzones.',
+    parameters: object({}),
+  },
+  {
+    name: 'drawMap',
+    description: 'Draw the whole map of the chart in one go and return what is on it: on each side of price the nearest order blocks and FVGs not yet used up (state tells how much price already took), the nearest breaker and iFVG (a broken order block or gap that now works the other way round), the liquidity still resting (BSL/SSL, EQH/EQL), the latest BSL and SSL sweep, plus big_picture and latest_break as in analyzeStructure. Code picks the items and replaces the previous map. Use it when the user asks for a map, or to mark up or draw structure, zones or liquidity in general. No other tool is needed with it.',
     parameters: object({}),
   },
   {
@@ -168,7 +174,7 @@ export function withoutUnknown(answer, unknown) {
 }
 
 const TITLES = {
-  analyzeStructure: 'คำนวณโครงสร้าง', readKeyLevels: 'หาระดับสำคัญ', drawZones: 'วาดโซน', drawLevel: 'ตีเส้น', readCandles: 'อ่านราคา',
+  analyzeStructure: 'คำนวณโครงสร้าง', drawMap: 'วาดแผนที่', readKeyLevels: 'หาระดับสำคัญ', drawZones: 'วาดโซน', drawLevel: 'ตีเส้น', readCandles: 'อ่านราคา',
   readIndicators: 'อ่านอินดิเคเตอร์', showIndicator: 'เปิดอินดิเคเตอร์', clearMine: 'ลบสิ่งที่ AI ใส่', proposeWatch: 'เตรียมแจ้งเตือน',
 };
 
@@ -209,6 +215,71 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
     return price;
   };
 
+  const step = (s) => { known.addExact(s.price); return { price: s.price, time: when(s.time) }; };
+  const bigFacts = (big) => ({
+    trend: TREND[big.trend], sequence: big.sequence,
+    ...(big.holding ? { holding: step(big.holding) } : {}),
+    ...(big.broke ? { broke: { was: TREND[big.broke.was], holding: step(big.broke.holding), closed_beyond_at: when(big.broke.closed_at) } } : {}),
+    highs_above: big.highs_above.map(step), lows_below: big.lows_below.map(step),
+  });
+
+  /** Draw zones by id, one after another. Resolves to what happened and the words for the user when it was cut short. */
+  async function drawByIds(wanted, { replaceMap = false } = {}) {
+    const tf = String(getMarket().timeframe);
+    const cell = activeCell() ?? undefined; // the chart asked about, even if the user clicks another one meanwhile
+    const on = { cell };
+    const drawn = [];
+    let cursor = null; // where the crosshair stopped: the next drawing starts from there
+    const already = [];
+    const otherTimeframe = [];
+    const mine = [];
+    let why = null; // why it stopped early
+    // Drawing takes time now: Stop, a replay, a cleared chart or another market may come between two drawings.
+    const interrupted = () => {
+      if (signal?.aborted) throw stopped(); // Stop first, as in call(): the user meant to stop
+      sameMarket(getMarket, symbol);
+      if (!cellOpen(cell)) return 'closed';
+      if (isReplaying(cell)) return 'replay';
+      const onChart = new Set(listAiDrawings(on).map((d) => d.id));
+      return mine.some((d) => !onChart.has(d)) ? 'cleared' : null;
+    };
+    why = interrupted();
+    if (!why && replaceMap) clearAiDrawings(listAiDrawings(on).filter((d) => isOldMap(d, tf)).map((d) => d.id), on);
+    if (!why) for (const id of wanted) {
+      why = interrupted();
+      if (why) break;
+      const { tf: from, drawing } = zones.get(id);
+      // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
+      if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
+      if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
+      const earlier = listAiDrawings(on).filter((d) => d.type === drawing.type && d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
+      const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
+      const killzone = !from && drawing.type === 'box';
+      if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
+      if (earlier.length) clearAiDrawings(earlier.map((d) => d.id), on); // a killzone that grew since: replace it
+      const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn, cell });
+      mine.push(added.id);
+      drawn.push(id);
+      cursor = (await animateAiDrawing(added.id, { from: cursor, cell, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol || !cellOpen(cell) })) ?? cursor;
+    }
+    if (!why) { // during the last drawing: nothing was left out
+      why = interrupted();
+      if (why === 'replay') why = 'replay_after';
+    }
+    const cut = {
+      cleared: 'หยุดวาด เพราะผู้ใช้ล้างโซน', replay: 'หยุดวาด เพราะเริ่ม Replay', replay_after: 'วาดครบ แต่ซ่อนไว้ระหว่าง Replay', closed: 'กราฟที่วาดถูกปิดไปแล้ว',
+    }[why];
+    const facts = {
+      drawn,
+      ...(why === 'cleared' ? { cleared_by_user: true } : {}),
+      ...(why === 'replay' ? { stopped_for_replay: true } : {}),
+      ...(why === 'replay_after' ? { replay_started: true } : {}),
+      ...(why === 'closed' ? { chart_closed: true } : {}),
+      ...(already.length ? { already_on_chart: already } : {}),
+      ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}),
+    };
+    return { facts, cut, already };
+  }
   const run = {
     async analyzeStructure({ timeframe: asked }) {
       const tf = chosen(asked);
@@ -218,16 +289,9 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
       const result = analyzeCandles(closed, { timeframe: tf });
       const price = candles.at(-1).close;
       known.addExact(price, result.last_close);
-      const big = bigPicture(closed);
-      const step = (s) => { known.addExact(s.price); return { price: s.price, time: when(s.time) }; };
       const out = {
         timeframe: tf, price_now: price, price_now_candle: closed.length < candles.length ? 'ยังไม่ปิด' : 'ปิดแล้ว',
-        big_picture: {
-          trend: TREND[big.trend], sequence: big.sequence,
-          ...(big.holding ? { holding: step(big.holding) } : {}),
-          ...(big.broke ? { broke: { was: TREND[big.broke.was], holding: step(big.broke.holding), closed_beyond_at: when(big.broke.closed_at) } } : {}),
-          highs_above: big.highs_above.map(step), lows_below: big.lows_below.map(step),
-        },
+        big_picture: bigFacts(bigPicture(closed)),
         latest_break: DIRECTION[result.bias] ?? 'ยังไม่มี',
         last_closed: { time: when(closed.at(-1).time), close: result.last_close },
         counts: result.summary,
@@ -285,58 +349,49 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
 
     async drawZones({ ids }) {
       const tf = String(getMarket().timeframe);
-      const cell = activeCell() ?? undefined; // the chart asked about, even if the user clicks another one meanwhile
-      const on = { cell };
       const wanted = [...new Set([].concat(ids ?? []).map((id) => (String(id).includes(':') ? String(id) : `${tf}:${id}`)))].slice(0, 6);
       const missing = wanted.filter((id) => !zones.has(id));
       if (!wanted.length || missing.length) throw new Error(`Unknown ids: ${missing.join(', ') || 'none given'}. Call analyzeStructure first and use its ids.`);
-      const drawn = [];
-      let cursor = null; // where the crosshair stopped: the next drawing starts from there
-      const already = [];
-      const otherTimeframe = [];
-      const mine = [];
-      let why = null; // why it stopped early
-      // Drawing takes time now: Stop, a replay, a cleared chart or another market may come between two drawings.
-      const interrupted = () => {
-        if (signal?.aborted) throw stopped(); // Stop first, as in call(): the user meant to stop
-        sameMarket(getMarket, symbol);
-        if (!cellOpen(cell)) return 'closed';
-        if (isReplaying(cell)) return 'replay';
-        const onChart = new Set(listAiDrawings(on).map((d) => d.id));
-        return mine.some((d) => !onChart.has(d)) ? 'cleared' : null;
-      };
-      for (const id of wanted) {
-        why = interrupted();
-        if (why) break;
-        const { tf: from, drawing } = zones.get(id);
-        // Vela works FVGs and order blocks out from the candles on screen, so they only fit their own timeframe.
-        if (from !== tf && !drawing.anchors.every((a) => Number.isFinite(a.price))) { otherTimeframe.push(id); continue; }
-        if (!from && !drawing.showOn.includes(tf)) { otherTimeframe.push(id); continue; }
-        const earlier = listAiDrawings(on).filter((d) => d.type === drawing.type && d.label === drawing.label && d.anchors?.[0]?.time === drawing.anchors[0].time);
-        const same = (d) => drawing.anchors.every((a, i) => (a.time == null || d.anchors?.[i]?.time === a.time) && (a.price == null || d.anchors?.[i]?.price === a.price));
-        const killzone = !from && drawing.type === 'box';
-        if (earlier.some(same) || (earlier.length && !killzone)) { already.push(id); continue; }
-        if (earlier.length) clearAiDrawings(earlier.map((d) => d.id), on); // a killzone that grew since: replace it
-        const added = addZone({ ...drawing, showOn: from ? [...new Set([from, tf])] : drawing.showOn, cell });
-        mine.push(added.id);
-        drawn.push(id);
-        cursor = (await animateAiDrawing(added.id, { from: cursor, cell, stop: () => Boolean(signal?.aborted) || getMarket().symbol !== symbol || !cellOpen(cell) })) ?? cursor;
+      const { facts, cut, already } = await drawByIds(wanted);
+      note(cut ?? (facts.drawn.length || !already.length ? `วาด ${facts.drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว'));
+      return facts;
+    },
+
+    async drawMap() {
+      const tf = chosen();
+      const candles = await getCandles({ timeframe: tf, limit: MAP_CANDLES });
+      if (chosen() !== tf) throw new Error('The user changed the timeframe meanwhile. Call drawMap again.');
+      const closed = closedCandles(candles, tf).length;
+      if (closed < 20) throw new Error('Not enough closed candles');
+      const map = chartMap(candles, closed, tf);
+      known.addExact(map.price);
+      for (const id of [...zones.keys()]) if (id.startsWith('map:')) zones.delete(id);
+      const items = map.items.map(({ id, what, side, zone, percent, candidate, breaker, sweep, price, time, drawing }) => {
+        zones.set(id, { tf, drawing });
+        known.addExact(price, zone?.top, zone?.bottom, sweep?.swing_price, sweep?.price, sweep?.close);
+        return {
+          id, what, ...(sweep ? {} : { side: side === 'above' ? 'เหนือราคา' : 'ใต้ราคา' }), // price may since have passed a swept level
+          ...(zone ? { top: zone.top, bottom: zone.bottom, time: when(zone.time) } : {}),
+          ...(zone && !breaker ? { state: percent ? `ถูกแตะไปแล้ว ${percent}%` : ZONE_STATE.unmitigated } : {}),
+          ...(candidate ? { candidate: 'ยังไม่ใช่ OB เต็มตัว: แรงที่ออกจากโซนไม่ได้ทำ BOS/CHoCH' } : {}),
+          ...(breaker ? { broken_at: when(breaker.broken_time), state: breaker.confirmed ? 'ยืนยันแล้ว' : `รอยืนยัน: ${[!breaker.structure && 'ยังไม่มี BOS/CHoCH ประกอบ', !breaker.retested && 'ยังไม่กลับมาทดสอบแล้วถูกปฏิเสธ'].filter(Boolean).join(' และ')}` } : {}),
+          ...(sweep ? { swept_price: sweep.swing_price, wick: sweep.price, close: sweep.close, time: when(sweep.time) } : {}),
+          ...(price != null ? { price, time: when(time), state: 'ยังไม่ถูกกวาด' } : {}),
+        };
+      });
+      const { facts, cut } = await drawByIds(items.map((i) => i.id), { replaceMap: true });
+      note(cut ?? `แผนที่ ${tfName(tf)} ${facts.drawn.length} จุด`);
+      const has = (side, test) => map.items.some((i) => i.side === side && test(i));
+      const none = [];
+      for (const [side, name] of [['above', 'เหนือราคา'], ['below', 'ใต้ราคา']]) {
+        if (!has(side, (i) => i.zone && !i.breaker)) none.push(`ไม่มี OB หรือ FVG ที่ยังใช้ไม่หมด${name}`);
+        if (!has(side, (i) => i.price != null)) none.push(`ไม่มียอดหรือก้นที่ยังไม่ถูกแตะ${name}`);
+        if (!has(side, (i) => i.sweep)) none.push(`ไม่มี ${side === 'above' ? 'BSL' : 'SSL'} Sweep ใน ${SWEEP_AGE} แท่งล่าสุด`);
       }
-      if (!why) { // during the last drawing: nothing was left out
-        why = interrupted();
-        if (why === 'replay') why = 'replay_after';
-      }
-      note({
-        cleared: 'หยุดวาด เพราะผู้ใช้ล้างโซน', replay: 'หยุดวาด เพราะเริ่ม Replay', replay_after: 'วาดครบ แต่ซ่อนไว้ระหว่าง Replay', closed: 'กราฟที่วาดถูกปิดไปแล้ว',
-      }[why] ?? (drawn.length || !already.length ? `วาด ${drawn.length} โซนบนกราฟ` : 'โซนนี้อยู่บนกราฟแล้ว'));
       return {
-        drawn,
-        ...(why === 'cleared' ? { cleared_by_user: true } : {}),
-        ...(why === 'replay' ? { stopped_for_replay: true } : {}),
-        ...(why === 'replay_after' ? { replay_started: true } : {}),
-        ...(why === 'closed' ? { chart_closed: true } : {}),
-        ...(already.length ? { already_on_chart: already } : {}),
-        ...(otherTimeframe.length ? { not_drawn: otherTimeframe, why: `These belong to another timeframe, or killzones on a chart above 1h. The chart shows ${tf}.` } : {}),
+        timeframe: tf, price_now: map.price, price_now_candle: closed < candles.length ? 'ยังไม่ปิด' : 'ปิดแล้ว',
+        big_picture: bigFacts(map.big), latest_break: DIRECTION[map.latest_break] ?? 'ยังไม่มี',
+        on_the_map: items, ...(none.length ? { not_found: none } : {}), ...facts,
       };
     },
 
