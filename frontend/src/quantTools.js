@@ -360,9 +360,9 @@ export function createToolbox({ getMarket, onTool, signal, known = new KnownPric
     async drawMap() {
       const tf = chosen();
       const candles = await getCandles({ timeframe: tf, limit: MAP_CANDLES });
-      if (chosen() !== tf) throw new Error('The user changed the timeframe meanwhile. Call drawMap again.');
+      if (chosen() !== tf) throw new Error('เปลี่ยน timeframe ระหว่างวาด ให้วาดแผนที่ใหม่อีกครั้ง');
       const closed = closedCandles(candles, tf).length;
-      if (closed < 20) throw new Error('Not enough closed candles');
+      if (closed < 20) throw new Error('แท่งเทียนที่ปิดแล้วมีน้อยเกินไป');
       const map = chartMap(candles, closed, tf);
       known.addExact(map.price);
       for (const id of [...zones.keys()]) if (id.startsWith('map:')) zones.delete(id);

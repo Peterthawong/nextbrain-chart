@@ -61,16 +61,17 @@ const markdown = (text) => String(text ?? '').replace(/([^\n])\n(?!\n)/g, '$1  \
  * @param {Node[]} opts.tools controls in the footer of the text box
  * @param {HTMLElement} opts.watching what the welcome screen says about the chart
  * @param {HTMLElement} opts.shortcut the button under the text box
+ * @param {string} opts.placeholder
  * @param {(text:string)=>void|Promise<unknown>} opts.onSend a rejected promise puts the text back
  * @param {()=>void} opts.onStop
  */
-export function createQuantChat({ host, tools, watching, shortcut, onSend, onStop }) {
+export function createQuantChat({ host, tools, watching, shortcut, placeholder, onSend, onStop }) {
   document.head.append(Object.assign(document.createElement('style'), { id: 'nbq-chat-css', textContent: CSS }));
   ensureUIHost(host, createTheme({ base: 'dark', accent: '#2563eb' }));
 
   const conversation = createAiConversation({ label: 'บทสนทนากับ Quant', i18n });
   const prompt = createAiPromptInput({
-    placeholder: 'ถามเกี่ยวกับกราฟ หรือกด + เพื่อเลือกคำสั่ง', files: false, tools, onStop, i18n,
+    placeholder, files: false, tools, onStop, i18n,
     onSubmit: ({ text }) => onSend(text),
   });
   const composer = el('div', 'nbq-composer-wrap', prompt.el, shortcut);
@@ -148,13 +149,13 @@ export function createQuantChat({ host, tools, watching, shortcut, onSend, onSto
         else tool.setOutput(output);
         running.delete(id);
       },
-      done(text, { warning = '', suggestions = [], onSuggestion, onAgain } = {}) {
+      done(text, { warning = '', suggestions = [], onSuggestion, onAgain, againLabel = 'ถามใหม่อีกครั้ง' } = {}) {
         end(...(steps.childElementCount ? [] : metaLine('ตอบโดยไม่ได้อ่านกราฟเพิ่ม')), answer(text), ...(warning ? [failure(warning)] : []));
         message.setActions(createAiActions({
           label: 'ปุ่มของคำตอบนี้', i18n,
           items: [
             { id: 'copy', icon: 'clone', label: 'คัดลอกคำตอบ', copy: () => text },
-            { id: 'again', icon: 'reset', label: 'ถามใหม่อีกครั้ง', onClick: onAgain },
+            { id: 'again', icon: 'reset', label: againLabel, onClick: onAgain },
           ],
         }).el);
         if (suggestions.length) add(createAiSuggestions({ items: suggestions, layout: 'wrap', label: 'คำถามต่อยอด', onSelect: onSuggestion, i18n }).el);

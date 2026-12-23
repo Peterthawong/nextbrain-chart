@@ -13,6 +13,15 @@ export const QUOTA_EXHAUSTED_MESSAGE =
 
 let warnedMissingApiBase = false;
 
+/**
+ * Whether this site has a server of ours behind it. Without one the free AI, the quota, sign-in and credits do not exist,
+ * so none of them is shown; the chart, the SMC analysis and the map work in the browser. Local development counts as
+ * having one only when VITE_API_BASE_URL is set too.
+ */
+export function hasBackend() {
+  return Boolean(String((import.meta.env ?? {}).VITE_API_BASE_URL ?? '').trim());
+}
+
 export function getBackendUrl() {
   const env = import.meta.env ?? {};
   // Production (Cloudflare Pages frontend -> Render backend) uses VITE_API_BASE_URL.

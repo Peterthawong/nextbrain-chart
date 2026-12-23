@@ -10,16 +10,19 @@
 import { PROVIDERS, loadQuantConfig, saveQuantConfig, explainStructureWithProvider, askQuant } from './quantAgent.js';
 import { parseSymbol } from './marketData.js';
 import { ANALYSIS_MODES, getAnalysisMode, setAnalysisMode } from './analysisMode.js';
-import { fetchFreeQuota, FREE_QUOTA_LIMIT, QUOTA_EXHAUSTED_MESSAGE } from './freeQuota.js';
+import { fetchFreeQuota, FREE_QUOTA_LIMIT, hasBackend, QUOTA_EXHAUSTED_MESSAGE } from './freeQuota.js';
 import { runStructureAnalysis, runStructureExplanation, buildStructureSummary } from './freeAnalysis.js';
 import { createTradePlanCalculator } from './tradePlanCalculator.js';
-import { clearAiDrawings, getCandles, addPosition, isReplaying, refuseDuringReplay } from './aiTools.js';
+import { clearAiDrawings, getCandles, addPosition, isReplaying, listAiDrawings, refuseDuringReplay } from './aiTools.js';
 import { fetchCreditBalance, openPromptPayModal } from './billing.js';
 import { createUserIdRow } from './userId.js';
 import { fetchLoginConfig, logout, openLoginModal } from './login.js';
 import { getSession, onSessionChange } from './session.js';
 import { getTopBarLeftSlot } from './topBar.js';
 import { isProMode } from './proMode.js';
+import { createToolbox } from './quantTools.js';
+import { mapSummary } from './mapSummary.js';
+import { isOldMap } from './chartMap.js';
 import { createQuantChat } from './quantChat.js';
 
 const css = `
@@ -62,6 +65,7 @@ const css = `
 .nbq-plus-menu.open{opacity:1;visibility:visible;pointer-events:auto;transform:translateY(0) scale(1)}
 .nbq-menu-item{width:100%;padding:7px 9px;border:0;border-radius:6px;background:transparent;color:#cbd5e1;font:11px/1.3 system-ui,sans-serif;text-align:left;cursor:pointer;white-space:nowrap;transition:background .18s ease,color .18s ease}
 .nbq-menu-item:hover:not(:disabled){background:#182132;color:#fff}
+.nbq-menu-item[hidden]{display:none}
 .nbq-menu-item:disabled{opacity:.4;cursor:default}
 .nbq-menu-item.primary{color:#93c5fd}
 .nbq-quick-chip{padding:4px 10px;border:1px solid #1a2232;border-radius:999px;background:transparent;color:#64748b;font:10px/1.2 system-ui,sans-serif;cursor:pointer;transition:border-color .18s ease,color .18s ease,background .18s ease}
@@ -139,6 +143,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   let pickUnsub = null;
   let activePick = null;
 
+  const server = hasBackend(); // no server: no free AI, quota, sign-in or credits, and nothing on screen about them
   const hasKey = () => proMode && Boolean((config.keys?.[config.provider] ?? '').trim());
 
   const getChartInfo = () => {
@@ -207,6 +212,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   };
   const updateExplainState = () => {
     explainBtn.disabled = running || !lastStructure;
+    explainBtn.hidden = !server && !hasKey();
     if (!lastStructure) {
       explainBtn.title = 'กด "วิเคราะห์ SMC ใหม่" หรือ "วิเคราะห์ ICT ใหม่" ก่อน';
     } else if (hasKey()) {
@@ -275,6 +281,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     }
   };
   async function refreshCreditBalance() {
+    if (!server) return;
     const asked = getSession()?.token;
     const res = await fetchCreditBalance();
     if (res && getSession()?.token === asked) { // signing in or out meanwhile makes the answer outdated
@@ -337,14 +344,11 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     topUpBtn,
   );
   const footer = el('div', { className: 'nbq-foot' },
-    quotaProgress,
-    statusRow,
-    accountRow,
-    quotaExhausted,
+    ...(server ? [quotaProgress, statusRow, accountRow, quotaExhausted] : []),
     el('div', { className: 'nbq-foot-warning', textContent: 'ผู้ช่วยอาจผิดพลาดได้ โปรดตรวจสอบโครงสร้างกราฟก่อนตัดสินใจด้วยตนเอง' }),
   );
 
-  const syncDot = () => { dot.classList.toggle('ready', hasKey() || quota.remaining > 0); };
+  const syncDot = () => { dot.classList.toggle('ready', !server || hasKey() || quota.remaining > 0); };
   const syncQuotaUI = () => {
     const byok = hasKey();
     const hasCredits = creditIsAdmin || creditBalance > 0;
@@ -370,7 +374,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     syncQuotaUI();
   };
   async function refreshQuota() {
-    if (hasKey()) { syncQuotaUI(); return; }
+    if (hasKey() || !server) { syncQuotaUI(); return; }
     const res = await fetchFreeQuota();
     if (res) applyQuota(res);
     else syncQuotaUI();
@@ -466,17 +470,14 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   quickChip = el('button', { className: 'nbq-quick-chip', type: 'button', textContent: 'ลอง วิเคราะห์ SMC' });
   quickChip.onclick = () => runStepOne();
   const mapChip = el('button', { className: 'nbq-quick-chip', type: 'button', textContent: 'วาดแผนที่', title: 'วาดโซนที่ยังใช้ไม่หมด Breaker, iFVG, สภาพคล่องที่รออยู่ และ Sweep ล่าสุด แทนแผนที่เดิม' });
-  mapChip.onclick = () => {
-    if (running) return;
-    if (!hasKey()) { addMessage('error', 'ใส่ API Key ที่ปุ่ม ⚙ ก่อน แล้วกดวาดแผนที่อีกครั้งครับ'); return; }
-    void sendTypedMessage('วาดแผนที่').catch(() => {});
-  };
-  const shortcuts = el('div', { className: 'nbq-shortcuts' }, ...(proMode ? [mapChip] : []), quickChip);
+  mapChip.onclick = () => runMap();
+  const shortcuts = el('div', { className: 'nbq-shortcuts' }, mapChip, quickChip);
 
   // ---- Chat
   const sidebar = el('aside', { className: 'nbq-side', 'aria-label': 'NextBrain Quant' });
   const chatView = createQuantChat({
     host: sidebar, tools: [plusWrap, modePill], watching: watchText, shortcut: shortcuts,
+    placeholder: server || proMode ? 'ถามเกี่ยวกับกราฟ หรือกด + เพื่อเลือกคำสั่ง' : 'พิมพ์ "วาดแผนที่" หรือ "วิเคราะห์"',
     onSend: sendTypedMessage, onStop: () => abortCtrl?.abort(),
   });
   const addMessage = chatView.say;
@@ -488,6 +489,12 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     closePlusMenu();
     addMessage('user', text);
     if (hasKey()) { await runAsk(text); return; } // owner mode with an own key: a real answer to the question
+    if (/แผนที่/.test(text)) { await runMap({ asked: true }); return; } // drawn by code, so it needs no AI
+    if (!server) {
+      if (/วิเคราะห์/.test(text)) await runStepOne();
+      else addMessage('assistant', `${proMode ? 'ใส่ API Key ที่ปุ่ม ⚙ ก่อนจึงจะถามคำถามได้' : 'ตอนนี้ยังตอบคำถามที่พิมพ์ไม่ได้'}\nกด **วาดแผนที่** เพื่อดูโซน สภาพคล่อง และ Sweep ล่าสุด หรือกด **วิเคราะห์ SMC** ได้เลยครับ ทั้งสองอย่างฟรีและไม่จำกัดครั้ง`);
+      return;
+    }
     const info = getChartInfo();
     const chartChanged = !lastStructure
       || lastStructure.symbol !== info.symbol
@@ -666,12 +673,14 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
         mode: analysisMode,
         lookback: 2,
         previousDrawingIds: structureDrawingIds,
-        inBrowser: proMode, // owner mode has no server to ask
+        inBrowser: true, // the same engine as on the server, for everyone
         onStage: (_stage, label) => progress.update(label),
         signal: abortCtrl.signal,
       });
       structureDrawingIds.length = 0;
       structureDrawingIds.push(...res.drawingIds);
+      // The analysis and the map show the same things: one takes the place of the other.
+      clearAiDrawings(listAiDrawings().filter((d) => isOldMap(d, chartInfo.timeframe) && !res.drawingIds.includes(d.id)).map((d) => d.id));
       lastStructure = {
         ...res,
         drawingIds: [...res.drawingIds],
@@ -691,6 +700,36 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
     } finally {
       abortCtrl = null;
       setBusy(false);
+    }
+  }
+
+  /** The map, drawn and described by code alone: for everyone, without a key or a quota. */
+  async function runMap({ asked = false } = {}) {
+    if (running || refuseInReplay()) return;
+    if (!asked) addMessage('user', 'วาดแผนที่');
+    setBusy(true, true);
+    abortCtrl = new AbortController();
+    const turn = chatView.turn('กำลังวาดแผนที่...');
+    try {
+      const { call } = createToolbox({
+        getMarket: () => ({ ...getChartInfo(), timeZone: ws.active.chart.renderer.get('timezone') || 'UTC' }),
+        onTool: turn.tool, signal: abortCtrl.signal,
+      });
+      const map = await call('drawMap');
+      if (map.error) throw new Error(map.error);
+      clearAiDrawings(structureDrawingIds.splice(0)); // the BOS/CHoCH lines of an earlier analysis: see runStepOne
+      turn.done(mapSummary(map), {
+        onAgain: () => runMap(), againLabel: 'วาดใหม่อีกครั้ง',
+        suggestions: hasKey() ? ['ให้ AI อธิบายแผนที่นี้'] : [],
+        onSuggestion: (text) => { if (!running) void sendTypedMessage(text).catch(() => {}); },
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') turn.stopped();
+      else turn.fail(`วาดแผนที่ไม่สำเร็จ: ${err?.message || err}`);
+    } finally {
+      abortCtrl = null;
+      setBusy(false);
+      window.dispatchEvent(new CustomEvent('nbc:ai-drawings-changed'));
     }
   }
 
@@ -843,7 +882,7 @@ export function mountQuantPanel(ws, { signIn = null } = {}) {
   if (!hasKey()) void refreshQuota();
   void refreshCreditBalance();
   syncAccountUI();
-  void fetchLoginConfig().then((config) => { loginAvailable = Boolean(config); syncAccountUI(); });
+  if (server) void fetchLoginConfig().then((config) => { loginAvailable = Boolean(config); syncAccountUI(); });
   void signIn?.then((result) => {
     if (!result || result.cancelled) return;
     setOpen(true);

@@ -6,6 +6,7 @@
 import { getIcPartnersUrl } from './partnerLink.js';
 import { getTopBarSlot } from './topBar.js';
 import { isProMode } from './proMode.js';
+import { hasBackend } from './freeQuota.js';
 
 const css = `
 .nbc-trans-badge{height:28px;padding:0 9px;display:inline-flex;align-items:center;justify-content:center;font:11px/1 system-ui,sans-serif;color:#93c5fd;background:rgba(15,19,28,.92);border:1px solid #2b4a78;border-radius:6px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
@@ -32,7 +33,9 @@ const css = `
 const SECTIONS = [
   {
     title: 'ใช้ฟรีจริง ไม่หมกเม็ด',
-    body: 'ข้อมูลสาธารณะ (Binance/Hyperliquid) ฟรี 100% พร้อมโควตา AI ฟรี 15 ครั้ง/วัน',
+    body: hasBackend()
+      ? 'ข้อมูลสาธารณะ (Binance/Hyperliquid) ฟรี 100% พร้อมโควตา AI ฟรี 15 ครั้ง/วัน'
+      : 'ข้อมูลสาธารณะ (Binance/Hyperliquid) วิเคราะห์ SMC และวาดแผนที่ ฟรีทั้งหมด ไม่จำกัดครั้ง คำนวณในเบราว์เซอร์ของคุณ ไม่ใช้ AI',
   },
   {
     title: 'คีย์ของคุณ อยู่ในเครื่องคุณ (BYOK)',

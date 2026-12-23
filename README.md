@@ -62,6 +62,7 @@ Vite proxy `/api` และ `/ws` ไปที่ backend จึงไม่ต�
 | ตัวแปร | ความหมาย |
 |---|---|
 | `VITE_BACKEND` | URL ของ backend (ค่าเริ่มต้น `http://localhost:8000`) |
+| `VITE_API_BASE_URL` | URL ของ backend บน Render ถ้าไม่ตั้ง หน้าเว็บจะซ่อน AI อธิบาย โควตา การเข้าสู่ระบบ และเติมเครดิต ส่วนวิเคราะห์ SMC และวาดแผนที่ทำงานในเบราว์เซอร์สำหรับทุกคน |
 | `VITE_IC_PARTNERS_URL` | ลิงก์ IC Markets cTrader partner/IB — ค่าเริ่มต้น `""` จะซ่อนปุ่ม/แบนเนอร์ทั้งหมด; เมื่อได้ลิงก์ที่อนุมัติแล้วให้ใส่ URL (`https://...`) ใน `.env.local` หรือ env ของ deploy แล้ว build ใหม่ |
 
 ### Security headers
