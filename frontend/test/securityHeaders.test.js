@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
@@ -50,7 +51,7 @@ describe('production build', () => {
 
   it('ships the headers and leaves the console helpers out', async () => {
     vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.test');
-    const { output } = await build({ root: new URL('..', import.meta.url).pathname, logLevel: 'silent', build: { write: false } });
+    const { output } = await build({ root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'silent', build: { write: false } });
     const headers = output.find((f) => f.fileName === '_headers').source;
     expect(headers.startsWith('/*\n  Content-Security-Policy-Report-Only: ')).toBe(true);
     expect(headers).toContain('https://api.example.test');

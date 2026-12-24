@@ -7,6 +7,7 @@
  * per-symbol drawings are handled by drawingsPerSymbol.js.
  */
 import { parseSymbol } from './marketData.js';
+import { mt5Symbols } from './mt5Bridge.js';
 
 export const PUBLIC_TABS = [
   { id: 'public-btc', ticker: 'BTCUSDT', symbol: 'binance:BTCUSDT', timeframe: '15' },
@@ -92,7 +93,7 @@ export function getInitialTabs({ proMode, mode, defaultSymbols = [] }) {
   const fallbackProvider = mode === 'mt5' ? 'mt5' : 'binance';
   const symbols = Array.isArray(defaultSymbols) && defaultSymbols.length
     ? defaultSymbols
-    : (mode === 'mt5' ? ['USTECm', 'US500m', 'XAUUSDm', 'EURUSDm'] : ['BTCUSDT', 'ETHUSDT']);
+    : (mode === 'mt5' ? mt5Symbols().slice(0, 4) : ['BTCUSDT', 'ETHUSDT']);
   const seen = new Set();
   const tabs = [];
   for (const sym of symbols) {
@@ -226,13 +227,13 @@ export function mountChartTabs({ ws, proMode, mode, container, tabs, activeId, d
     const datalist = Object.assign(document.createElement('datalist'), { id: datalistId });
     const suggestions = Array.from(new Set([
       ...(defaultSymbols || []),
-      ...(mode === 'mt5' ? ['USTECm', 'US500m', 'XAUUSDm', 'EURUSDm'] : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'PAXGUSDT']),
+      ...(mode === 'mt5' ? mt5Symbols() : ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'PAXGUSDT']),
     ]));
     for (const s of suggestions) datalist.append(Object.assign(document.createElement('option'), { value: s }));
 
     symbolInput = Object.assign(document.createElement('input'), {
       type: 'text',
-      placeholder: mode === 'mt5' ? 'เช่น USTECm / XAUUSDm' : 'เช่น BTCUSDT',
+      placeholder: mode === 'mt5' ? `เช่น ${mt5Symbols()[0]}` : 'เช่น BTCUSDT',
       autocomplete: 'off',
       spellcheck: false,
     });

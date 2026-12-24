@@ -1,7 +1,8 @@
 """FastAPI bridge between a local MetaTrader 5 terminal and the Vela frontend.
 
 Must run on Windows (the MetaTrader5 package talks to the terminal via IPC).
-    uvicorn server:app --host 0.0.0.0 --port 8000
+    uvicorn server:app --host 127.0.0.1 --port 8000      (or start-mt5.bat, which also starts the page)
+It only reads: there is no endpoint that sends an order.
 """
 import asyncio
 import logging
@@ -9,11 +10,15 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 import MetaTrader5 as mt5
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
+
+load_dotenv(Path(__file__).resolve().parent / ".env")  # before config, which reads the environment once
 
 import alerts
 import config
@@ -25,6 +30,7 @@ logging.basicConfig(level=logging.INFO)
 # The MetaTrader5 module is not thread-safe: every call goes through this lock,
 # and blocking calls run in worker threads so the event loop stays free.
 MT5_LOCK = threading.Lock()
+RECONNECT_SECONDS = 5
 _offset_s: float | None = None  # broker server-time offset from UTC, seconds
 
 
@@ -40,18 +46,40 @@ def _initialize() -> None:
     log.info("MT5 connected: %s", mt5.terminal_info().name if mt5.terminal_info() else "?")
 
 
+def _connected() -> bool:
+    with MT5_LOCK:
+        return mt5.terminal_info() is not None
+
+
+async def _keep_connected() -> None:
+    """Connect again when the terminal was closed, restarted, or opened after this bridge."""
+    while True:
+        await asyncio.sleep(RECONNECT_SECONDS)
+        try:
+            if not await asyncio.to_thread(_connected):
+                await asyncio.to_thread(_initialize)
+        except Exception as e:
+            log.warning("waiting for MT5: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    await asyncio.to_thread(_initialize)
-    task = asyncio.create_task(_alerts_loop())
+    try:
+        await asyncio.to_thread(_initialize)
+    except RuntimeError as e:  # keep serving: the page shows what is wrong, and _keep_connected tries again
+        log.warning("%s - open MT5 and log in; trying again every %ss", e, RECONNECT_SECONDS)
+    tasks = [asyncio.create_task(_alerts_loop()), asyncio.create_task(_keep_connected())]
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
     with MT5_LOCK:
         mt5.shutdown()
 
 
 app = FastAPI(title="Vela MT5 Bridge", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# The page reaches the bridge through Vite, so only pages of this computer are let in. With "*" any website open in
+# the browser could read the trade history from /api/marks.
+app.add_middleware(CORSMiddleware, allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?", allow_methods=["*"], allow_headers=["*"])
 
 
 # ---------------------------------------------------------------- helpers
@@ -141,13 +169,26 @@ async def health():
     def check():
         with MT5_LOCK:
             ti = mt5.terminal_info()
-            return {"connected": bool(ti and ti.connected), "name": ti.name if ti else None}
+            return {
+                "connected": bool(ti and ti.connected), "name": ti.name if ti else None,
+                # False while the market is closed and no offset was set: candle times may be hours off
+                "clock_known": config.SERVER_UTC_OFFSET_HOURS is not None or _offset_s is not None,
+            }
     return await asyncio.to_thread(check)
 
 
 @app.get("/api/symbols")
 async def symbols():
-    return config.DEFAULT_SYMBOLS
+    """What is in the terminal's Market Watch, named as this broker names it, the usual markets first."""
+    def read():
+        with MT5_LOCK:
+            watched = [s for s in (mt5.symbols_get() or []) if s.visible]
+            rows = [{"ticker": s.name, "description": s.description or s.name} for s in watched]
+            ranked = config.usual_first(rows)
+            if ranked:
+                _server_offset(ranked[0]["ticker"])  # learn the broker's clock early, for /api/health
+            return ranked
+    return await asyncio.to_thread(read) or config.DEFAULT_SYMBOLS
 
 
 @app.get("/api/history")

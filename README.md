@@ -14,26 +14,34 @@ MT5 Terminal ──(IPC)── backend/server.py (Windows) ──REST/WS── f
 - Python 3.10+ (ฝั่ง Windows), Node 18+ (Windows หรือ WSL2 ก็ได้)
 - ใน MT5: Tools → Options → Expert Advisors → ไม่จำเป็นต้องเปิด Algo Trading, แต่ symbol ต้องอยู่ใน Market Watch ได้ (backend เรียก `symbol_select` ให้เอง)
 
+## วิธีง่ายที่สุดบน Windows
+1. เปิด MT5 แล้ว login
+2. ดับเบิลคลิก **`start-mt5.bat`** (ครั้งแรกติดตั้งให้เอง ใช้เวลาไม่กี่นาที) แล้วเปิดสองหน้าต่างที่ขึ้นมาค้างไว้
+3. หน้าเว็บเปิดเอง กด **MT5** ที่แถบบน
+
+รายชื่อ symbol อ่านจาก Market Watch ของโบรกเกอร์เอง ไม่ต้องแก้ชื่อในโค้ด ถ้าไม่เห็นตัวที่ต้องการ ให้เพิ่มใน Market Watch แล้วสลับโหมดใหม่
+ตัวเชื่อมนี้**อ่านอย่างเดียว ไม่มีคำสั่งส่งออเดอร์** และเปิดให้เฉพาะเครื่องนี้
+
 ## 1) รัน Backend (PowerShell บน Windows — ไม่ใช่ใน WSL)
 ```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
+(ถ้ารัน frontend ใน WSL2 แบบไม่มี mirrored networking ต้องใช้ `--host 0.0.0.0` ซึ่งทุกเครื่องในวง LAN จะอ่านประวัติเทรดได้)
+
 ทดสอบ: <http://localhost:8000/api/health> → `{"connected":true,...}` และ
 <http://localhost:8000/api/history?symbol=XAUUSDm&timeframe=15&limit=5>
 
-ตัวแปรสภาพแวดล้อมที่เลือกใช้ได้ (ตั้งก่อนรัน uvicorn):
+ตัวแปรที่เลือกใช้ได้ (ใส่ใน `backend/.env` หรือตั้งก่อนรัน uvicorn):
 
 | ตัวแปร | ความหมาย |
 |---|---|
 | `MT5_SERVER_UTC_OFFSET_HOURS` | ระบุ offset เวลาของโบรกเกอร์เอง (เช่น `3`) ถ้าไม่ตั้ง จะ auto-detect จาก tick ล่าสุด — ตอนตลาดปิดตรวจไม่ได้และจะใช้ 0 พร้อม warning |
 | `MT5_PATH` | path ของ `terminal64.exe` ถ้ามีหลาย terminal |
 | `MT5_LOGIN` / `MT5_PASSWORD` / `MT5_SERVER` | login เอง (ปกติไม่ต้อง ถ้า terminal login อยู่แล้ว) |
-
-เปลี่ยนชื่อ symbol (suffix ของโบรกเกอร์) ที่ `DEFAULT_SYMBOLS` ใน `backend/config.py` และ `cells` ใน `frontend/src/main.js`
 
 ## 2) รัน Frontend
 **บน Windows:**
