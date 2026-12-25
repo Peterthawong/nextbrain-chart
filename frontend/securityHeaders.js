@@ -19,6 +19,8 @@ const AI_PROVIDERS = [
   'https://generativelanguage.googleapis.com', 'https://api.deepseek.com', 'https://api.anthropic.com',
   'https://api.openai.com', 'https://openrouter.ai', 'https://api.groq.com',
 ];
+// The owner's MT5 bridge on their own computer (?pro=1, see src/mt5Bridge.js).
+const LOCAL_BRIDGE = ['http://127.0.0.1:8000', 'ws://127.0.0.1:8000'];
 const IMAGES = ['https://crypto-icons.ledger.com', 'https://api.omise.co'];
 
 function originOf(url) {
@@ -34,7 +36,7 @@ export function contentSecurityPolicy({ apiBase } = {}) {
     "style-src 'self' 'unsafe-inline'", // Vela and our panels set styles from script
     ["img-src 'self' data: blob:", ...IMAGES].join(' '),
     "font-src 'self' data:",
-    ["connect-src 'self'", ...MARKET_DATA, ...AI_PROVIDERS, ...(api ? [api] : [])].join(' '),
+    ["connect-src 'self'", ...MARKET_DATA, ...AI_PROVIDERS, ...LOCAL_BRIDGE, ...(api ? [api] : [])].join(' '),
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

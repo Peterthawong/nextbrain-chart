@@ -88,9 +88,75 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Vela MT5 Bridge", lifespan=lifespan)
-# The page reaches the bridge through Vite, so only pages of this computer are let in. With "*" any website open in
-# the browser could read the trade history from /api/marks.
-app.add_middleware(CORSMiddleware, allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?", allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=list(config.BRIDGE_ORIGINS), allow_methods=["*"], allow_headers=["*"])
+
+
+LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def _host_allowed(host: bytes | None, hosts) -> bool:
+    """Host is "name" or "name:port"; the loopback names may come with any port, the others exactly as listed."""
+    if not host:
+        return False
+    value = host.decode("latin-1").strip().lower()
+    name = value.rsplit(":", 1)[0] if not value.endswith("]") and value.count(":") == 1 else value
+    if value.startswith("[") and "]:" in value:
+        name = value[: value.index("]") + 1]
+    return value in hosts or name in config._LOOPBACK_HOSTS
+
+
+class OnlyOurSite:
+    """Only the owner's computer, and on it only our site, may use the bridge.
+
+    - Another device on the network: refused, unless MT5_ALLOW_LAN is set.
+    - A Host other than this computer's names: refused (421). That stops DNS rebinding, where a page's own name now
+      points here and it reads /api/... as its own, with no Origin.
+    - A foreign Origin: refused (403), by HTTP and WebSocket. CORS alone only hides an answer: a form post still
+      arrives, and WebSockets have no CORS at all. The 403 carries CORS headers so our notice can say why.
+    - No Origin (the address bar, curl, the bot on this computer) goes on.
+    Chrome's private-network preflight from our site gets a yes.
+    """
+
+    def __init__(self, app, origins, hosts, allow_lan=False):
+        self.app = app
+        self.origins = set(origins)
+        self.hosts = set(hosts)
+        self.allow_lan = allow_lan
+
+    async def _refuse(self, scope, send, status, detail, origin=None):
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 1008})
+        body = ('{"detail":"%s"}' % detail).encode()
+        headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+        if origin is not None:  # nothing to read but the refusal itself
+            headers += [(b"access-control-allow-origin", origin), (b"vary", b"Origin")]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        client = (scope.get("client") or ("", 0))[0]
+        if not self.allow_lan and client not in LOOPBACK_CLIENTS:
+            return await self._refuse(scope, send, 403, "only this computer")
+        headers = dict(scope.get("headers") or [])
+        if not _host_allowed(headers.get(b"host"), self.hosts):
+            return await self._refuse(scope, send, 421, "host not allowed")
+        origin = headers.get(b"origin")
+        if origin is not None and origin.decode("latin-1") not in self.origins:
+            return await self._refuse(scope, send, 403, "origin not allowed", origin)
+        if scope["type"] == "http" and scope["method"] == "OPTIONS" and headers.get(b"access-control-request-private-network") == b"true":
+            async def send_with_permission(message):
+                if message["type"] == "http.response.start":
+                    message = {**message, "headers": [*message.get("headers", []), (b"access-control-allow-private-network", b"true")]}
+                await send(message)
+            # Answered here, so it works the same with an older Starlette, which knows nothing of it.
+            rest = [(k, v) for k, v in scope["headers"] if k != b"access-control-request-private-network"]
+            return await self.app({**scope, "headers": rest}, receive, send_with_permission)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(OnlyOurSite, origins=config.BRIDGE_ORIGINS, hosts=config.BRIDGE_HOSTS, allow_lan=config.BRIDGE_ALLOW_LAN)  # added last: it runs first
 
 
 # ---------------------------------------------------------------- helpers

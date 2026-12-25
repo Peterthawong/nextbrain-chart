@@ -58,7 +58,9 @@ cd frontend
 npm install
 VITE_BACKEND=http://$(ip route show default | awk '{print $3}'):8000 npm run dev
 ```
-และอนุญาต port 8000 ใน Windows Firewall (inbound, Private network):
+กรณีนี้ (และเฉพาะกรณีนี้) ต้องเปิดตัวกลางให้เครื่องอื่นเรียกได้: รันด้วย `--host 0.0.0.0` และตั้ง env
+`MT5_ALLOW_LAN=1` กับ `MT5_ALLOWED_HOSTS=<windows-ip>:8000` ไม่อย่างนั้นตัวกลางจะปฏิเสธ (มันตอบเฉพาะเครื่องนี้)
+แล้วอนุญาต port 8000 ใน Windows Firewall (inbound, Private network):
 ```powershell
 New-NetFirewallRule -DisplayName "MT5 bridge 8000" -Direction Inbound -LocalPort 8000 -Protocol TCP -Action Allow
 ```
@@ -184,7 +186,19 @@ npm install
 npm run build        # ได้โฟลเดอร์ frontend/dist
 ```
 อัปโหลดโฟลเดอร์ `dist` (Build command: `npm run build`, Output: `dist`) — ถ้า host ใต้ sub-path (เช่น GitHub Pages `/repo/`) ให้ build ด้วย `npx vite build --base=/repo/`
-ผู้เข้าชมจะเปิดมาที่โหมด Binance โดยอัตโนมัติ; ปุ่ม MT5 จะใช้ไม่ได้บนเว็บที่ deploy เพราะไม่มี Backend
+ผู้เข้าชมจะเปิดมาที่โหมด Binance โดยอัตโนมัติ และไม่เห็นปุ่ม MT5
+
+### MT5 บนเว็บจริง (โหมดเจ้าของ `?pro=1`)
+บน `https://chart.nextbrainth.com/?pro=1` โหมด MT5 อ่านข้อมูลจากตัวกลางบนเครื่องของเจ้าของเองที่ `http://127.0.0.1:8000`
+1. Windows: เปิด MT5 และ login ค้างไว้ แล้วรัน `uvicorn server:app --host 127.0.0.1 --port 8000` ในโฟลเดอร์ `backend`
+2. เปิดเว็บ `?pro=1` กดปุ่ม MT5 ถ้า Chrome ถามว่าให้เว็บนี้เข้าถึงอุปกรณ์ในเครือข่ายภายในไหม ให้กดอนุญาต
+3. ถ้าเชื่อมไม่ได้ จะมีแถบบอกสาเหตุและปุ่มกลับไปใช้ Binance
+
+ตัวกลางยอมให้อ่านเฉพาะหน้าเว็บของเรา (`https://chart.nextbrainth.com` และ dev server ที่ localhost:5173 / 4173) ทั้ง HTTP และ WebSocket
+เว็บอื่นที่เปิดอยู่ในเบราว์เซอร์อ่านราคาและประวัติเทรดไม่ได้ เปลี่ยนรายการได้ด้วย env `MT5_ALLOWED_ORIGINS` (คั่นด้วย `,`)
+การเปิด `http://127.0.0.1:8000/api/health` จากแถบที่อยู่โดยตรงยังใช้ได้ตามเดิม
+ตัวกลางตอบเฉพาะเครื่องนี้ (อุปกรณ์อื่นใน Wi-Fi เดียวกันถูกปฏิเสธ) และเฉพาะชื่อของเครื่องนี้ (127.0.0.1, localhost)
+จึงกันเว็บที่แอบชี้ชื่อตัวเองมาที่เครื่องนี้ (DNS rebinding) ได้ด้วย ใช้ Chrome หรือ Edge (Safari อาจไม่ยอมให้เว็บ https เรียกเครื่องนี้)
 
 ## Drawings ถาวร (Persistent Drawings)
 - `persist: true` ของ Vela เก็บ state ทั้งหมดลง `localStorage` (key `vela-workspace`) รวม drawings ของแต่ละกราฟ (เส้น, กล่อง, Fib, Text) — รีเฟรชหรือปิดเบราว์เซอร์แล้วไม่หาย

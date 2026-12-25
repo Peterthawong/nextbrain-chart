@@ -67,7 +67,7 @@ server.ALERT_POLL_SECONDS = 3600  # tests drive the evaluator by hand
 class T(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cm = TestClient(server.app)
+        cls.cm = TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))  # as from this computer
         cls.c = cls.cm.__enter__()
 
     @classmethod
@@ -95,10 +95,13 @@ class T(unittest.TestCase):
             fake.symbols_get = real
 
     def test_other_websites_cannot_read_the_bridge(self):
-        allowed = lambda origin: self.c.get("/api/marks", params={"symbol": "EURUSDm"}, headers={"Origin": origin}).headers.get("access-control-allow-origin")
-        self.assertEqual(allowed("http://localhost:5173"), "http://localhost:5173")
-        self.assertIsNone(allowed("https://evil.example"))
-        self.assertIsNone(allowed("http://localhost.evil.example"))
+        ask = lambda origin: self.c.get("/api/marks", params={"symbol": "EURUSDm"}, headers={"Origin": origin})
+        ok = ask("http://localhost:5173")
+        self.assertEqual((ok.status_code, ok.headers.get("access-control-allow-origin")), (200, "http://localhost:5173"))
+        for evil in ("https://evil.example", "http://localhost.evil.example"):
+            refused = ask(evil)
+            self.assertEqual(refused.status_code, 403)  # refused before anything is read: no trade history in the body
+            self.assertNotIn("entry_buy", refused.text)
 
     def test_starts_without_the_terminal_and_connects_later(self):
         up = {"now": False}
@@ -112,7 +115,7 @@ class T(unittest.TestCase):
         fake.terminal_info = lambda: types.SimpleNamespace(name="Fake", connected=True) if up["now"] else None
         server.RECONNECT_SECONDS = 0.02
         try:
-            with TestClient(server.app) as c:
+            with TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as c:  # as from this computer
                 self.assertFalse(c.get("/api/health").json()["connected"])
                 for _ in range(100):
                     if c.get("/api/health").json()["connected"]: break
@@ -130,12 +133,12 @@ class T(unittest.TestCase):
         old = os.environ.get("MT5_BRIDGE_DISABLE_ALERTS")
         try:
             os.environ["MT5_BRIDGE_DISABLE_ALERTS"] = "1"
-            with TestClient(server.app):
+            with TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)):
                 time.sleep(0.05)
             self.assertEqual(started, [])
             self.assertTrue(server.alerts_disabled())
             os.environ.pop("MT5_BRIDGE_DISABLE_ALERTS")
-            with TestClient(server.app):
+            with TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)):
                 time.sleep(0.05)
             self.assertEqual(started, [1])
         finally:
@@ -193,7 +196,7 @@ class T(unittest.TestCase):
 class AlertTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cm = TestClient(server.app)
+        cls.cm = TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))  # as from this computer
         cls.c = cls.cm.__enter__()
 
     @classmethod
@@ -304,7 +307,7 @@ class AlertTests(unittest.TestCase):
 
     def test_trigger_with_ws_client_connected(self):
         a = self.mk()
-        with self.c.websocket_connect("/ws/alerts"):
+        with self.c.websocket_connect("ws://127.0.0.1:8000/ws/alerts"):
             self.tick("XAUUSDm", 1990)
             self.tick("XAUUSDm", 2010)
             # broadcast runs on the app loop (not this one); just verify nothing crashes

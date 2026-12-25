@@ -3,6 +3,8 @@
  * provider. Shared by localAlerts.js (price/candle-close watching) and aiTools.js (getCandles).
  * Providers: 'binance' (spot), 'hyperliquid' (perps + HIP-3 such as `xyz:GOLD`), 'mt5' (local FastAPI bridge).
  */
+import { mt5Base } from './mt5Bridge.js';
+
 const BINANCE_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com', 'https://api.binance.us'];
 const HL_INFO = 'https://api.hyperliquid.xyz/info'; // mainnet (same endpoint Vela's HyperliquidProvider uses)
 const PROVIDERS = ['binance', 'hyperliquid', 'mt5'];
@@ -78,7 +80,7 @@ async function mt5Candles(ticker, timeframe, { startTime, endTime, limit }) {
   const q = new URLSearchParams({ symbol: ticker, timeframe: String(timeframe), limit: String(limit) });
   if (startTime != null) q.set('from', String(Math.floor(startTime)));
   if (endTime != null) q.set('to', String(Math.floor(endTime)));
-  const r = await fetch(`/api/history?${q}`);
+  const r = await fetch(`${mt5Base()}/api/history?${q}`); // the bridge on this computer (see mt5Bridge.js)
   if (!r.ok) throw new Error(`mt5 history HTTP ${r.status}`);
   return (await r.json()).map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume ?? b.tick_volume ?? 0 }));
 }

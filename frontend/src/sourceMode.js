@@ -7,7 +7,7 @@
 import { BinanceProvider } from '@luxalgo/vela/providers/binance';
 import { Mt5Provider } from './mt5Provider.js';
 import { getTopBarSlot } from './topBar.js';
-import { connectMt5, mt5FirstSymbols } from './mt5Bridge.js';
+import { connectMt5, mt5Base, mt5FirstSymbols } from './mt5Bridge.js';
 
 const KEY = 'vela.sourceMode';
 
@@ -27,9 +27,15 @@ export const MODES = {
     label: 'MT5',
     persist: 'vela-workspace-tabs-mt5',
     get symbols() { return mt5FirstSymbols(); }, // as this broker names them
-    providers: () => ({ mt5: () => new Mt5Provider() }),
+    providers: () => ({ mt5: () => new Mt5Provider({ apiBase: mt5Base() }) }),
   },
 };
+
+/** Switch the data source; the page reloads with it. */
+export function setMode(id) {
+  localStorage.setItem(KEY, id);
+  location.reload();
+}
 
 export function getMode() {
   const m = localStorage.getItem(KEY);
@@ -67,8 +73,7 @@ export function mountModeToggle(mode, { container = null } = {}) {
         b.textContent = 'กำลังต่อ...';
         try { await connectMt5(); } catch (e) { alert(e.message); return; } finally { b.disabled = false; b.textContent = m.label; }
       }
-      localStorage.setItem(KEY, id);
-      location.reload();
+      setMode(id);
     };
     box.append(b);
   }
