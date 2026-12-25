@@ -6,8 +6,8 @@
  */
 import { BinanceProvider } from '@luxalgo/vela/providers/binance';
 import { Mt5Provider } from './mt5Provider.js';
-import { mt5Base } from './mt5Bridge.js';
 import { getTopBarSlot } from './topBar.js';
+import { connectMt5, mt5Base, mt5FirstSymbols } from './mt5Bridge.js';
 
 const KEY = 'vela.sourceMode';
 
@@ -26,13 +26,7 @@ export const MODES = {
   mt5: {
     label: 'MT5',
     persist: 'vela-workspace-tabs-mt5',
-    symbols: ['USTECm', 'US500m', 'XAUUSDm', 'EURUSDm'],
-    cells: {
-      nas: { symbol: 'mt5:USTECm' },
-      spx: { symbol: 'mt5:US500m' },
-      xau: { symbol: 'mt5:XAUUSDm' },
-      eur: { symbol: 'mt5:EURUSDm' },
-    },
+    get symbols() { return mt5FirstSymbols(); }, // as this broker names them
     providers: () => ({ mt5: () => new Mt5Provider({ apiBase: mt5Base() }) }),
   },
 };
@@ -72,7 +66,15 @@ export function mountModeToggle(mode, { container = null } = {}) {
     b.title = id === 'binance' ? 'ข้อมูลคริปโต/ทองคำฟรีจาก Binance — ไม่ต้องติดตั้งอะไรเพิ่ม' : 'โหมด MetaTrader 5 (ต้องรัน backend บนเครื่องตัวเอง)';
     const on = id === mode;
     if (on) b.className = 'on';
-    b.onclick = () => { if (!on) setMode(id); };
+    b.onclick = async () => {
+      if (on || b.disabled) return;
+      if (id === 'mt5') {
+        b.disabled = true;
+        b.textContent = 'กำลังต่อ...';
+        try { await connectMt5(); } catch (e) { alert(e.message); return; } finally { b.disabled = false; b.textContent = m.label; }
+      }
+      setMode(id);
+    };
     box.append(b);
   }
   (container || getTopBarSlot()).append(box);

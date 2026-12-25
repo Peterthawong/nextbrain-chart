@@ -3,7 +3,7 @@ import { HyperliquidProvider } from '@luxalgo/vela/providers/hyperliquid';
 import { registerLocale } from '@luxalgo/vela/plugin';
 import th from '@luxalgo/vela/locales/th';
 import { MODES, getMode, mountModeToggle, setMode } from './sourceMode.js';
-import { mountBridgeNotice, mt5Base } from './mt5Bridge.js';
+import { mountBridgeNotice, mountMt5Status, mt5Base } from './mt5Bridge.js';
 import { mountTopBar, getTopBarLeftSlot } from './topBar.js';
 import { mountClearAiDrawingsButton } from './clearAiDrawingsButton.js';
 import { isProMode } from './proMode.js';
@@ -38,6 +38,7 @@ let quantPanel = null;
 const topBar = mountTopBar({ onToggleSidebar: () => quantPanel?.toggle?.() });
 // Pro-only MT5 switch sits in the left Top Bar group (right side keeps only the 4 core actions).
 if (proMode) mountModeToggle(mode, { container: getTopBarLeftSlot() });
+if (mode === 'mt5') mountMt5Status(getTopBarLeftSlot());
 
 const providers = mode === 'binance'
   ? { ...cfg.providers(), hyperliquid: () => new HyperliquidProvider() }

@@ -9,6 +9,27 @@ DEFAULT_SYMBOLS = [
     {"ticker": "EURUSDm", "description": "Euro vs US Dollar", "type": "forex"},
 ]
 
+# How brokers name the usual markets; what follows the name (XAUUSDm, XAUUSD.r) is the broker's own suffix.
+USUAL_MARKETS = [
+    ("XAUUSD", "GOLD"),
+    ("USTEC", "US100", "NAS100", "USTECH", "NDX100"),
+    ("US500", "SPX500", "SP500"),
+    ("EURUSD",),
+]
+
+
+def usual_first(rows: list[dict]) -> list[dict]:
+    """One symbol for each usual market (the shortest name wins), then the rest as the broker lists them."""
+    first: list[dict] = []
+    for names in USUAL_MARKETS:
+        for name in names:
+            hits = [r for r in rows if r["ticker"].upper().startswith(name) and r not in first]
+            if hits:
+                first.append(min(hits, key=lambda r: len(r["ticker"])))
+                break
+    return first + [r for r in rows if r not in first]
+
+
 # Canonical Vela timeframe -> (MT5 constant name, seconds per bar)
 TIMEFRAMES = {
     "1": ("TIMEFRAME_M1", 60),
@@ -66,7 +87,7 @@ def normalize_timeframe(tf: str) -> str:
 # MT5 server time is a broker-local clock stored as if it were UTC. Set this to force the offset
 # (hours, e.g. 2 or 3); leave unset to auto-detect from a live tick.
 SERVER_UTC_OFFSET_HOURS = (
-    float(os.environ["MT5_SERVER_UTC_OFFSET_HOURS"]) if "MT5_SERVER_UTC_OFFSET_HOURS" in os.environ else None
+    float(os.environ["MT5_SERVER_UTC_OFFSET_HOURS"]) if os.environ.get("MT5_SERVER_UTC_OFFSET_HOURS") else None
 )
 
 # Optional terminal path / login (usually unnecessary if the MT5 terminal is already logged in).

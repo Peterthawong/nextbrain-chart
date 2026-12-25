@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOCAL_BRIDGE, bridgeMessage, checkBridge, mt5Base, wsBaseOf } from '../src/mt5Bridge.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOCAL_BRIDGE, bridgeMessage, checkBridge, connectMt5, mt5Base, mt5FirstSymbols, mt5State, mt5Symbols, wsBaseOf } from '../src/mt5Bridge.js';
 import { Mt5Provider } from '../src/mt5Provider.js';
 import { fetchCandles } from '../src/marketData.js';
 import { contentSecurityPolicy } from '../securityHeaders.js';
@@ -86,5 +86,56 @@ describe('checking the bridge', () => {
     expect(bridgeMessage({ ok: false, reason: 'bridge' })).toMatch(/server\.py/);
     expect(bridgeMessage({ ok: false, reason: 'mt5' })).toMatch(/login/i);
     expect(bridgeMessage({ ok: false, reason: 'origin' })).toMatch(/MT5_ALLOWED_ORIGINS/);
+  });
+});
+
+let store;
+const answer = (routes) => vi.stubGlobal('fetch', vi.fn(async (path) => {
+  const body = routes[path];
+  if (body === undefined) throw new TypeError('refused');
+  if (body === 403) return { ok: false, status: 403, json: async () => ({}) };
+  if (body === 'page') return { ok: true, json: async () => { throw new SyntaxError('<!doctype'); } };
+  return { ok: true, json: async () => body };
+}));
+const tickers = (...names) => names.map((ticker) => ({ ticker }));
+
+
+describe('the MT5 status light and symbols', () => {
+  beforeEach(() => {
+    store = new Map();
+    vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) });
+  });
+
+  it.each([
+    ['nothing answers', {}, 'bridge'],
+    ['the public site answers with a page', { '/api/health': 'page' }, 'bridge'],
+    ['the bridge refuses this site', { '/api/health': 403 }, 'origin'],
+    ['MT5 is closed', { '/api/health': { connected: false } }, 'terminal'],
+    ['the market is closed', { '/api/health': { connected: true, clock_known: false } }, 'clock'],
+    ['all is well', { '/api/health': { connected: true, clock_known: true } }, 'ok'],
+  ])('when %s', async (_n, routes, state) => {
+    answer(routes);
+    expect(await mt5State()).toBe(state);
+  });
+
+  it('does not switch, and says what to do, while there is nothing to connect to', async () => {
+    answer({});
+    await expect(connectMt5()).rejects.toThrow('start-mt5.bat');
+    answer({ '/api/health': { connected: false } });
+    await expect(connectMt5()).rejects.toThrow('login');
+    expect(store.size).toBe(0);
+  });
+
+  it("opens the broker's own symbols, and forgets tabs of a broker that names them differently", async () => {
+    expect(mt5FirstSymbols()).toEqual(['USTECm', 'US500m', 'XAUUSDm', 'EURUSDm']);
+    store.set('nb_pro_tabs_mt5', JSON.stringify({ tabs: [{ symbol: 'mt5:XAUUSDm' }] }));
+    answer({ '/api/health': { connected: true, clock_known: true }, '/api/symbols': tickers('XAUUSD', 'NAS100', 'US500', 'EURUSD', 'GBPUSD') });
+    await connectMt5();
+    expect(mt5Symbols()).toHaveLength(5);
+    expect(mt5FirstSymbols()).toEqual(['XAUUSD', 'NAS100', 'US500', 'EURUSD']);
+    expect(store.has('nb_pro_tabs_mt5')).toBe(false);
+    store.set('nb_pro_tabs_mt5', JSON.stringify({ tabs: [{ symbol: 'mt5:GBPUSD' }] }));
+    await connectMt5();
+    expect(store.has('nb_pro_tabs_mt5')).toBe(true);
   });
 });

@@ -13,7 +13,9 @@ fake.shutdown = lambda: None
 fake.last_error = lambda: (0, "ok")
 fake.terminal_info = lambda: types.SimpleNamespace(name="Fake", connected=True)
 fake.symbol_info = lambda s: types.SimpleNamespace(visible=True) if s.endswith("m") else None
+fake.symbols_get = lambda: [types.SimpleNamespace(name=n, description="", visible=v) for n, v in WATCH]
 fake.symbol_select = lambda s, v: True
+WATCH = [("EURUSDm", True), ("BTCUSDm", True), ("XAUUSDm", True), ("US100.cash", True), ("XAUUSD.long", True), ("US500m", False)]
 PRICE = {}  # symbol -> fake bid
 fake.symbol_info_tick = lambda s: types.SimpleNamespace(time=NOW + OFFSET_H * 3600, bid=PRICE.get(s, 0.0))
 
@@ -53,6 +55,9 @@ os.environ.pop("TELEGRAM_BOT_TOKEN", None)
 os.environ.pop("TELEGRAM_CHAT_ID", None)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import dotenv  # noqa: E402
+dotenv.load_dotenv = lambda *a, **k: False  # never the real backend/.env: its Telegram token would send messages
+
 from fastapi.testclient import TestClient  # noqa: E402
 import alerts, marks, server  # noqa: E402
 
@@ -76,6 +81,70 @@ class T(unittest.TestCase):
     def test_history_time_is_utc(self):
         r = self.c.get("/api/history", params={"symbol": "USTECm", "timeframe": "15", "limit": 3}).json()
         self.assertLess(abs(NOW * 1000 - r[-1]["time"]), 900_000)
+
+    def test_symbols_are_the_brokers_own_usual_first(self):
+        got = [s["ticker"] for s in self.c.get("/api/symbols").json()]
+        self.assertEqual(got, ["XAUUSDm", "US100.cash", "EURUSDm", "BTCUSDm", "XAUUSD.long"])
+        self.assertTrue(self.c.get("/api/health").json()["clock_known"])
+
+    def test_symbols_fall_back_when_the_terminal_says_nothing(self):
+        real, fake.symbols_get = fake.symbols_get, lambda: None
+        try:
+            self.assertEqual(self.c.get("/api/symbols").json()[0]["ticker"], "USTECm")
+        finally:
+            fake.symbols_get = real
+
+    def test_other_websites_cannot_read_the_bridge(self):
+        ask = lambda origin: self.c.get("/api/marks", params={"symbol": "EURUSDm"}, headers={"Origin": origin})
+        ok = ask("http://localhost:5173")
+        self.assertEqual((ok.status_code, ok.headers.get("access-control-allow-origin")), (200, "http://localhost:5173"))
+        for evil in ("https://evil.example", "http://localhost.evil.example"):
+            refused = ask(evil)
+            self.assertEqual(refused.status_code, 403)  # refused before anything is read: no trade history in the body
+            self.assertNotIn("entry_buy", refused.text)
+
+    def test_starts_without_the_terminal_and_connects_later(self):
+        up = {"now": False}
+        real = fake.initialize, fake.terminal_info, server.RECONNECT_SECONDS
+        def start(**k):
+            if len(calls) >= 2: up["now"] = True
+            calls.append(1)
+            return up["now"]
+        calls = []
+        fake.initialize = start
+        fake.terminal_info = lambda: types.SimpleNamespace(name="Fake", connected=True) if up["now"] else None
+        server.RECONNECT_SECONDS = 0.02
+        try:
+            with TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as c:  # as from this computer
+                self.assertFalse(c.get("/api/health").json()["connected"])
+                for _ in range(100):
+                    if c.get("/api/health").json()["connected"]: break
+                    time.sleep(0.02)
+                self.assertTrue(c.get("/api/health").json()["connected"])
+        finally:
+            fake.initialize, fake.terminal_info, server.RECONNECT_SECONDS = real
+
+    def test_alerts_stay_off_when_the_guard_is_set(self):
+        started = []
+        real = server._alerts_loop
+        async def loop():
+            started.append(1)
+        server._alerts_loop = loop
+        old = os.environ.get("MT5_BRIDGE_DISABLE_ALERTS")
+        try:
+            os.environ["MT5_BRIDGE_DISABLE_ALERTS"] = "1"
+            with TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)):
+                time.sleep(0.05)
+            self.assertEqual(started, [])
+            self.assertTrue(server.alerts_disabled())
+            os.environ.pop("MT5_BRIDGE_DISABLE_ALERTS")
+            with TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)):
+                time.sleep(0.05)
+            self.assertEqual(started, [1])
+        finally:
+            server._alerts_loop = real
+            if old is None: os.environ.pop("MT5_BRIDGE_DISABLE_ALERTS", None)
+            else: os.environ["MT5_BRIDGE_DISABLE_ALERTS"] = old
 
     def test_trade_marks(self):
         m = self.c.get("/api/marks", params={"symbol": "EURUSDm", "timeframe": "15"}).json()

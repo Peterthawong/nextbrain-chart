@@ -73,3 +73,94 @@ export async function mountBridgeNotice({ onUseBinance } = {}) {
   document.body.append(bar);
   return result;
 }
+
+// ---------------------------------------------------------------- status light, symbols and the switch (this computer)
+/*
+ * The light in the top bar, the broker's own symbol names, and the check before the page switches to MT5.
+ * The notice above says what to do when the bridge is missing; the light shows the state all the time.
+ */
+const SYMBOLS_KEY = 'nb_mt5_symbols';
+const TABS_KEY = 'nb_pro_tabs_mt5'; // written by chartTabs.js
+const DEFAULT_SYMBOLS = ['USTECm', 'US500m', 'XAUUSDm', 'EURUSDm'];
+const FIRST_TABS = 4;
+
+const HOW = 'เปิดโปรแกรม MT5 แล้ว login จากนั้นดับเบิลคลิก start-mt5.bat ในโฟลเดอร์โปรเจกต์';
+export const MT5_STATES = {
+  ok: { label: 'MT5 ต่อแล้ว', help: 'อ่านราคาจาก MT5 ในเครื่องนี้ ระบบนี้ไม่ส่งคำสั่งซื้อขาย' },
+  clock: { label: 'MT5 เวลาอาจคลาด', help: 'ตลาดปิดอยู่ จึงยังไม่รู้เวลาของโบรกเกอร์ แท่งเทียนอาจเลื่อนไปหลายชั่วโมง ตั้ง MT5_SERVER_UTC_OFFSET_HOURS ใน backend/.env หรือรอตลาดเปิด' },
+  terminal: { label: 'MT5 ยังไม่เชื่อมต่อ', help: 'ตัวเชื่อมทำงานอยู่ แต่ MT5 ยังไม่ได้เปิดหรือยังไม่ได้ login เปิดแล้วจะต่อให้เอง' },
+  bridge: { label: 'ไม่พบตัวเชื่อม MT5', help: HOW },
+  origin: { label: 'MT5 ไม่ให้เว็บนี้อ่าน', help: 'ตัวเชื่อมปฏิเสธเว็บนี้ ตรวจค่า MT5_ALLOWED_ORIGINS ของตัวเชื่อม แล้วเปิดตัวเชื่อมใหม่' },
+};
+
+async function getJson(path) {
+  const res = await fetch(`${mt5Base()}${path}`, { signal: AbortSignal.timeout(4000) }); // the bridge on this computer, or the dev server that passes /api on
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json(); // the public site answers with a page, which is no JSON: no bridge either
+}
+
+/** @returns {Promise<'ok'|'clock'|'terminal'|'bridge'|'origin'>} */
+export async function mt5State() {
+  try {
+    const res = await fetch(`${mt5Base()}/api/health`, { signal: AbortSignal.timeout(4000) });
+    if (res.status === 403) return 'origin'; // the bridge is there but does not let this site in
+    if (!res.ok) return 'bridge';
+    const health = await res.json(); // the public site answers with a page, which is no JSON: no bridge either
+    if (typeof health?.connected !== 'boolean') return 'bridge';
+    if (!health.connected) return 'terminal';
+    return health.clock_known === false ? 'clock' : 'ok';
+  } catch { return 'bridge'; }
+}
+
+/** The broker's symbols as last seen, or the ones this was built with. */
+export function mt5Symbols() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SYMBOLS_KEY));
+    if (Array.isArray(saved) && saved.length && saved.every((s) => typeof s === 'string')) return saved;
+  } catch { /* storage unavailable or damaged */ }
+  return DEFAULT_SYMBOLS;
+}
+export const mt5FirstSymbols = () => mt5Symbols().slice(0, FIRST_TABS);
+
+/** Learn the broker's symbols, and drop saved tabs that this broker has none of (another account's names). */
+export async function prepareMt5() {
+  const names = (await getJson('/api/symbols')).map((s) => s?.ticker).filter((t) => typeof t === 'string' && t);
+  if (!names.length) return;
+  localStorage.setItem(SYMBOLS_KEY, JSON.stringify(names));
+  try {
+    const tabs = JSON.parse(localStorage.getItem(TABS_KEY))?.tabs;
+    if (Array.isArray(tabs) && !tabs.some((t) => names.includes(String(t?.symbol).replace(/^mt5:/, '')))) localStorage.removeItem(TABS_KEY);
+  } catch { localStorage.removeItem(TABS_KEY); }
+}
+
+/** For the switch: may the page go to MT5 now? Throws with what to do when it may not. */
+export async function connectMt5() {
+  const state = await mt5State();
+  if (state === 'bridge' || state === 'terminal' || state === 'origin') throw new Error(`${MT5_STATES[state].label}\n\n${MT5_STATES[state].help}`);
+  await prepareMt5();
+}
+
+/** A small light in the top bar. Loads the page again when MT5 comes up after an empty start. */
+export function mountMt5Status(container, { every = 5000, reload = () => location.reload() } = {}) {
+  const chip = Object.assign(document.createElement('span'), { className: 'nbc-mt5-status' });
+  chip.setAttribute('role', 'status');
+  chip.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font:11px/1 system-ui,sans-serif;color:#94a3b8;white-space:nowrap;cursor:help';
+  const dot = Object.assign(document.createElement('span'), {});
+  dot.style.cssText = 'width:7px;height:7px;border-radius:50%';
+  const text = document.createElement('span');
+  chip.append(dot, text);
+  container.append(chip);
+  const up = (s) => s === 'ok' || s === 'clock';
+  let startedDown = null;
+  const check = async () => {
+    const state = await mt5State();
+    text.textContent = MT5_STATES[state].label;
+    chip.title = MT5_STATES[state].help;
+    dot.style.background = { ok: '#22c55e', clock: '#eab308' }[state] ?? '#ef4444';
+    if (startedDown === null) startedDown = !up(state);
+    else if (startedDown && up(state)) { await prepareMt5().catch(() => {}); reload(); return; }
+    setTimeout(check, every);
+  };
+  void check();
+  return chip;
+}
