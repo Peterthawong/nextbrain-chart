@@ -28,6 +28,8 @@ if not exist "frontend\node_modules\vite" (
 )
 
 rem 127.0.0.1: only this computer can reach the bridge.
+rem No alert is checked and no Telegram message is sent from this computer. Set it to 0 here only on purpose.
+set "MT5_BRIDGE_DISABLE_ALERTS=1"
 set "VITE_BACKEND=http://127.0.0.1:8000"
 start "MT5 bridge - keep open" /D "%~dp0backend" cmd /k .venv\Scripts\python.exe -m uvicorn server:app --host 127.0.0.1 --port 8000
 start "NextBrain Chart - keep open" /D "%~dp0frontend" cmd /k npm run dev -- --host localhost --open /?pro=1

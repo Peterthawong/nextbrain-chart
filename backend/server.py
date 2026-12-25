@@ -6,6 +6,7 @@ It only reads: there is no endpoint that sends an order.
 """
 import asyncio
 import logging
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -31,6 +32,12 @@ logging.basicConfig(level=logging.INFO)
 # and blocking calls run in worker threads so the event loop stays free.
 MT5_LOCK = threading.Lock()
 RECONNECT_SECONDS = 5
+
+
+def alerts_disabled() -> bool:
+    """MT5_BRIDGE_DISABLE_ALERTS=1 (start-mt5.bat sets it): no alert is checked and no Telegram message is sent.
+    Read each time, so a value already in the environment wins over backend/.env (load_dotenv never overrides it)."""
+    return os.environ.get("MT5_BRIDGE_DISABLE_ALERTS", "").strip().lower() in ("1", "true", "yes")
 _offset_s: float | None = None  # broker server-time offset from UTC, seconds
 
 
@@ -68,7 +75,11 @@ async def lifespan(_: FastAPI):
         await asyncio.to_thread(_initialize)
     except RuntimeError as e:  # keep serving: the page shows what is wrong, and _keep_connected tries again
         log.warning("%s - open MT5 and log in; trying again every %ss", e, RECONNECT_SECONDS)
-    tasks = [asyncio.create_task(_alerts_loop()), asyncio.create_task(_keep_connected())]
+    tasks = [asyncio.create_task(_keep_connected())]
+    if alerts_disabled():
+        log.warning("MT5_BRIDGE_DISABLE_ALERTS is set: alerts are not checked and no Telegram message is sent")
+    else:
+        tasks.append(asyncio.create_task(_alerts_loop()))
     yield
     for task in tasks:
         task.cancel()
@@ -343,7 +354,8 @@ async def _check_alerts_once() -> list[dict]:
     fired = await asyncio.to_thread(alerts.evaluate, prices)
     for a in fired:
         await _broadcast({"type": "alert_triggered", "alert": a, "message": alerts.describe(a)})
-        asyncio.create_task(asyncio.to_thread(alerts.send_telegram, "\U0001F514 " + alerts.describe(a)))
+        if not alerts_disabled():
+            asyncio.create_task(asyncio.to_thread(alerts.send_telegram, "\U0001F514 " + alerts.describe(a)))
     return fired
 
 

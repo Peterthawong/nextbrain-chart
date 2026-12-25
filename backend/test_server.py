@@ -121,6 +121,28 @@ class T(unittest.TestCase):
         finally:
             fake.initialize, fake.terminal_info, server.RECONNECT_SECONDS = real
 
+    def test_alerts_stay_off_when_the_guard_is_set(self):
+        started = []
+        real = server._alerts_loop
+        async def loop():
+            started.append(1)
+        server._alerts_loop = loop
+        old = os.environ.get("MT5_BRIDGE_DISABLE_ALERTS")
+        try:
+            os.environ["MT5_BRIDGE_DISABLE_ALERTS"] = "1"
+            with TestClient(server.app):
+                time.sleep(0.05)
+            self.assertEqual(started, [])
+            self.assertTrue(server.alerts_disabled())
+            os.environ.pop("MT5_BRIDGE_DISABLE_ALERTS")
+            with TestClient(server.app):
+                time.sleep(0.05)
+            self.assertEqual(started, [1])
+        finally:
+            server._alerts_loop = real
+            if old is None: os.environ.pop("MT5_BRIDGE_DISABLE_ALERTS", None)
+            else: os.environ["MT5_BRIDGE_DISABLE_ALERTS"] = old
+
     def test_trade_marks(self):
         m = self.c.get("/api/marks", params={"symbol": "EURUSDm", "timeframe": "15"}).json()
         self.assertEqual([x["type"] for x in m], ["entry_buy", "exit_tp", "exit_sl", "exit_manual"])

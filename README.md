@@ -41,6 +41,7 @@ uvicorn server:app --host 127.0.0.1 --port 8000
 |---|---|
 | `MT5_SERVER_UTC_OFFSET_HOURS` | ระบุ offset เวลาของโบรกเกอร์เอง (เช่น `3`) ถ้าไม่ตั้ง จะ auto-detect จาก tick ล่าสุด — ตอนตลาดปิดตรวจไม่ได้และจะใช้ 0 พร้อม warning |
 | `MT5_PATH` | path ของ `terminal64.exe` ถ้ามีหลาย terminal |
+| `MT5_BRIDGE_DISABLE_ALERTS` | `1` = ไม่ตรวจ alert และไม่ส่ง Telegram เลย `start-mt5.bat` ตั้งเป็น `1` ให้แล้ว ค่าที่ตั้งไว้ในสภาพแวดล้อมชนะค่าใน `backend/.env` |
 | `MT5_LOGIN` / `MT5_PASSWORD` / `MT5_SERVER` | login เอง (ปกติไม่ต้อง ถ้า terminal login อยู่แล้ว) |
 
 ## 2) รัน Frontend
@@ -131,7 +132,7 @@ Timeframe รับได้ทั้งแบบ Vela (`1`,`15`,`60`,`240`,`1D`
 ### ทดสอบด้วย DEMO_MARKS (ตลาดปิด/ยังไม่มีเทรด)
 ```powershell
 $env:DEMO_MARKS = "1"
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 จะมีหมุดตัวอย่าง 6 จุด (BSL, SSL, Buy, TP, Sell, SL) วางบนแท่งสุดท้ายที่มีจริง จึงเห็นได้แม้วันเสาร์ เช็ค: `curl "http://localhost:8000/api/marks?symbol=USTECm&timeframe=15"`
 
@@ -210,7 +211,7 @@ npm run build        # ได้โฟลเดอร์ frontend/dist
 ```powershell
 $env:TELEGRAM_BOT_TOKEN = "123456:ABC..."
 $env:TELEGRAM_CHAT_ID   = "123456789"
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 ถ้าไม่ตั้งสองตัวนี้ ระบบข้ามการส่ง Telegram อย่างเงียบๆ (ยังมี Popup + เสียงบนหน้าเว็บ) ตัวแปรอื่น: `ALERTS_FILE` เปลี่ยนที่เก็บไฟล์
 
