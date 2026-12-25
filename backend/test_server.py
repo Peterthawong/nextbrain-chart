@@ -62,7 +62,7 @@ server.ALERT_POLL_SECONDS = 3600  # tests drive the evaluator by hand
 class T(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cm = TestClient(server.app)
+        cls.cm = TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))  # as from this computer
         cls.c = cls.cm.__enter__()
 
     @classmethod
@@ -127,7 +127,7 @@ class T(unittest.TestCase):
 class AlertTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cm = TestClient(server.app)
+        cls.cm = TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))  # as from this computer
         cls.c = cls.cm.__enter__()
 
     @classmethod
@@ -238,7 +238,7 @@ class AlertTests(unittest.TestCase):
 
     def test_trigger_with_ws_client_connected(self):
         a = self.mk()
-        with self.c.websocket_connect("/ws/alerts"):
+        with self.c.websocket_connect("ws://127.0.0.1:8000/ws/alerts"):
             self.tick("XAUUSDm", 1990)
             self.tick("XAUUSDm", 2010)
             # broadcast runs on the app loop (not this one); just verify nothing crashes

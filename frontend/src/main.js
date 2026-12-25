@@ -2,7 +2,8 @@ import { VelaWorkspace } from '@luxalgo/vela/workspace';
 import { HyperliquidProvider } from '@luxalgo/vela/providers/hyperliquid';
 import { registerLocale } from '@luxalgo/vela/plugin';
 import th from '@luxalgo/vela/locales/th';
-import { MODES, getMode, mountModeToggle } from './sourceMode.js';
+import { MODES, getMode, mountModeToggle, setMode } from './sourceMode.js';
+import { mountBridgeNotice, mt5Base } from './mt5Bridge.js';
 import { mountTopBar, getTopBarLeftSlot } from './topBar.js';
 import { mountClearAiDrawingsButton } from './clearAiDrawingsButton.js';
 import { isProMode } from './proMode.js';
@@ -67,8 +68,10 @@ const ws = new VelaWorkspace('#app', {
 });
 
 attachDrawingsPerSymbol(ws); // drawings per symbol, localStorage only (works in both modes)
-if (mode === 'mt5') attachMarksOverlay(ws); // bot trades / sweeps come from the MT5 backend; skipped without it
-const alerts = attachAlertsPanel(ws, { local: mode === 'binance', symbols: cfg.symbols }); // binance: browser-side alerts
+const bridge = mode === 'mt5' ? mt5Base() : ''; // the MT5 bridge on the owner's computer (see mt5Bridge.js)
+if (mode === 'mt5') attachMarksOverlay(ws, { apiBase: bridge }); // bot trades / sweeps come from the MT5 backend; skipped without it
+const alerts = attachAlertsPanel(ws, { apiBase: bridge, local: mode === 'binance', symbols: cfg.symbols }); // binance: browser-side alerts
+if (mode === 'mt5') mountBridgeNotice({ onUseBinance: () => setMode('binance') }); // says what to do when the bridge is not there
 initAiTools(ws); // AI chart tools (V.2 step 1)
 mountWatchProposalCard({ create: alerts.create });
 quantPanel = mountQuantPanel(ws, { signIn }); // NextBrain Quant AI sidebar (V.2 step 2; BYOK in pro mode)

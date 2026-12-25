@@ -77,3 +77,25 @@ MT5_SERVER = os.environ.get("MT5_SERVER")
 
 MAX_HISTORY_BARS = 20000
 STREAM_POLL_SECONDS = 0.5
+
+
+# The browser pages that may read this bridge. It runs on the owner's computer, and any other page open in the
+# browser could otherwise read its prices and trades. Comma-separated; the default is our site and its dev server.
+_DEFAULT_BRIDGE_ORIGINS = (
+    "https://chart.nextbrainth.com",
+    "http://localhost:5173", "http://127.0.0.1:5173", "http://[::1]:5173",  # npm run dev
+    "http://localhost:4173", "http://127.0.0.1:4173", "http://[::1]:4173",  # npm run preview
+)
+BRIDGE_ORIGINS = tuple(
+    o.strip().rstrip("/") for o in os.environ.get("MT5_ALLOWED_ORIGINS", ",".join(_DEFAULT_BRIDGE_ORIGINS)).split(",") if o.strip()
+)
+
+# The names this computer answers to. A page whose own name was pointed at 127.0.0.1 (DNS rebinding) sends its own
+# name as Host and is refused. Add others (comma-separated, with port) only for a setup that needs them, as WSL2
+# reaching Windows by IP does.
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+BRIDGE_HOSTS = _LOOPBACK_HOSTS + tuple(
+    h.strip().lower() for h in os.environ.get("MT5_ALLOWED_HOSTS", "").split(",") if h.strip()
+)
+# Requests from other devices on the network are refused unless the owner opens the bridge to them.
+BRIDGE_ALLOW_LAN = os.environ.get("MT5_ALLOW_LAN", "").strip().lower() in ("1", "true", "yes")
